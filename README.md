@@ -127,26 +127,51 @@ plan status: done · spent $0.0226
 
 ## 部署
 
-### Render（推荐，免费实例够用）
+三个平台的差别其实只有一条：**要不要绑卡**。
 
-仓库里已经放好 [`render.yaml`](render.yaml)，是按**原生 Node 运行时**写的（不是 Docker），构建与启动命令就是本地验证过的那两条：
+| 平台 | 绑卡 | 免费额度 | 闲置休眠 |
+|---|---|---|---|
+| **Zeabur** | 不要 | 见其免费计划（个人用途够） | 会休眠 |
+| **Hugging Face Spaces** | 不要 | 2 vCPU / 16 GB · CPU basic | 约 48 小时 |
+| Render | **要**（2026 年起需卡验证） | 512 MB | 15 分钟 |
+
+> 以上取自各家 2026-12 的公开文档；Koyeb 这类需要 `$29` 预授权压测的，别踩。
+
+### Zeabur（无需绑卡，最省事）
+
+1. Zeabur → New Project → Deploy from GitHub → 选这个仓库
+2. 它按 `package.json` 认成 Node 服务，依次跑 `npm install`、`npm run build`（就是 `vite build`）、`npm start`
+3. 加环境变量：`PUBLIC_DEMO=1`、`PERMISSION_PROFILE=strict`、`API_KEY=<限额 key>`
+4. 生成域名，访问
+
+### Hugging Face Spaces（无需绑卡，免费额度更大）
+
+HF 用 **Docker SDK**，要求两件额外的事，所以没有默认启用：
+
+- README 顶部要有 YAML front matter（`sdk: docker`、`app_port: 7860`）
+- 应用必须监听 `app_port`（本项目的 `PORT` 是环境变量，设成 `7860` 即可）
+
+仓库里的 `Dockerfile` 和 `PORT` 支持已经就绪，但 front matter 会污染 GitHub 首页的 README，所以更适合推到一个独立的 Space 仓库。要走这条路的话告诉我，我把 Space 版本准备好。
+
+### Render（需要绑卡）
+
+仓库里有现成的 [`render.yaml`](render.yaml)，原生 Node 运行时（不是 Docker），构建与启动命令就是本地验证过的那两条：
 
 ```
 build: npm ci && npx vite build --config apps/web/vite.config.ts
 start: node --experimental-strip-types --no-warnings apps/server/src/main.ts
 ```
 
-步骤：Render 控制台 → New → Blueprint → 选这个仓库 → 它会读 `render.yaml` 建服务 → 在 Environment 里填 `API_KEY` → Deploy。
+### 公开实例的默认安全值
 
-**公开部署的安全默认值**（已经写在 `render.yaml` 里，改之前想清楚）：
+只要 `PUBLIC_DEMO=1`（Zeabur / Render 的配置文件里已经写好），服务端会强制两件事：
 
-| 变量 | 值 | 原因 |
-|---|---|---|
-| `ALLOWED_PROGRAMS` | `""` | 公网可访问 = 任何人都能点「允许」。关掉子进程执行，避免有人在你的服务器上跑 `node`/`python` |
-| `PERMISSION_PROFILE` | `strict` | 读也走「询问」，尽量少给默认权限 |
-| `BUDGET_USD` | `0.2` | 单个会话的硬上限，防止别人替你烧 token |
+| 行为 | 原因 |
+|---|---|
+| **禁用所有子进程**（忽略 `ALLOWED_PROGRAMS`） | 公网 = 任何人都能点「允许」。不禁用等于把你的 shell 交给陌生人 |
+| **设置只读**（`settings.update` 返回 `settings.locked`） | 否则第一个访客就能把模型改到他自己的网关，并把他的 key 写进你的数据库 |
 
-> 仍然建议：给线上演示单独申请一个**限额**的 key，不要用你的主力 key。审批卡是给访客自己点的，`BUDGET_USD` 只是兜底。
+再配合 `PERMISSION_PROFILE=strict`（读也询问）和 `BUDGET_USD=0.2`（单会话硬上限）。**仍然建议线上用单独申请的限额 key**，审批卡是给访客自己点的，预算只是兜底。
 
 **平台限制（如实说）**：免费实例会休眠，且磁盘是临时的 —— SQLite 存在实例里，重启/重新部署后会话历史会清空。本地跑 `npm run dev` 时历史是持久的；这条限制来自托管平台，不是代码。
 
@@ -154,12 +179,12 @@ start: node --experimental-strip-types --no-warnings apps/server/src/main.ts
 
 ```sh
 docker build -t botcrew .
-docker run -p 8787:8787 -e API_KEY=... -e PERMISSION_PROFILE=strict -e ALLOWED_PROGRAMS= botcrew
+docker run -p 8787:8787 -e PUBLIC_DEMO=1 -e API_KEY=... botcrew
 ```
 
 多阶段构建：构建阶段装 devDependencies 并 `vite build`，运行阶段只装生产依赖并直接跑 TypeScript（服务端没有构建产物）。
 
-> 注意：这个 Dockerfile **没有在本机做过真实镜像构建** —— 这台机器的 Docker Hub 连不通（`auth.docker.io` 超时）。两个阶段的关键步骤是分别验证过的（`npm ci --omit=dev` 15 个包、`vite build` 通过、服务用同样的命令启动并响应 `/health`），但 `docker build` 本身没有跑通。用 Render 原生运行时可绕开这个不确定性。
+> 注意：这个 Dockerfile **没有在本机做过真实镜像构建** —— 这台机器的 Docker Hub 连不通（`auth.docker.io` 超时）。两个阶段的关键步骤是分别验证过的（`npm ci --omit=dev` 15 个包、`vite build` 通过、服务用同样的命令启动并响应 `/health`），但 `docker build` 本身没有跑通。
 
 ## 结构
 

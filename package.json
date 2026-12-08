@@ -12,6 +12,7 @@
     "node": ">=22.12"
   },
   "scripts": {
+    "start": "node --experimental-strip-types --no-warnings apps/server/src/main.ts",
     "dev": "node --experimental-strip-types --no-warnings scripts/dev.ts",
     "server": "node --experimental-strip-types --no-warnings apps/server/src/main.ts",
     "web": "vite --config apps/web/vite.config.ts",

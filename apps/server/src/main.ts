@@ -31,6 +31,7 @@ async function main(): Promise<void> {
   if (migrated.length > 0) console.log(`migrations applied: ${migrated.join(", ")}`);
 
   const sandbox = (process.env["SANDBOX"] ?? "whitelist") === "docker" ? "docker" : "whitelist";
+  const publicDemo = process.env["PUBLIC_DEMO"] === "1";
 
   // Built once and then mutated in place by Settings: policy and plan creation read these
   // knobs per call, so a save takes effect without rebuilding the app.
@@ -39,14 +40,18 @@ async function main(): Promise<void> {
     skillDir: join(paths.workspace, "skills"),
     budgetUsd: Number(process.env["BUDGET_USD"] ?? 0.5),
     confirmCostUsd: Number(process.env["CONFIRM_COST_USD"] ?? 0.05),
-    allowedPrograms: (process.env["ALLOWED_PROGRAMS"] ?? "node,git,npm,python")
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s !== ""),
+    // A public instance never gets to spawn processes, whatever ALLOWED_PROGRAMS says.
+    allowedPrograms: publicDemo
+      ? []
+      : (process.env["ALLOWED_PROGRAMS"] ?? "node,git,npm,python")
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s !== ""),
     levels: permissionLevels(),
     approvalTtlMs: Number(process.env["APPROVAL_TTL_MS"] ?? 10 * 60 * 1000),
     isolationNote: isolationNote(sandbox),
     sandbox,
+    publicDemo,
   };
 
   const modelSource = createModelSource({

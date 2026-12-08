@@ -55,6 +55,12 @@ export interface AppConfig {
   approvalTtlMs: number;
   isolationNote: string;
   sandbox: "whitelist" | "docker";
+  /**
+   * Set when the app is reachable by strangers. Two consequences: no subprocesses at all, and
+   * `settings.update` is refused — otherwise the first visitor can point the instance at their
+   * own provider and store their key in the owner's database.
+   */
+  publicDemo: boolean;
 }
 
 export type Emit = (event: string, payload: unknown) => void;

@@ -102,6 +102,10 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
   register("settings.get", async () => app.getSettings());
 
   register("settings.update", async (raw) => {
+    if (app.config.publicDemo) {
+      // Read-only on a public instance: the owner's configuration is not a visitor's to change.
+      throw new RpcError(RpcCode.policyDenied, "settings.locked");
+    }
     const patch = raw as Record<string, unknown>;
     const next = app.updateSettings(patch as never);
     // The key is write-only: record the change, never the value.

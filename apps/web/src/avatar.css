@@ -1,0 +1,202 @@
+/* ---------------------------------------------------------------- avatars */
+/*
+ * Monster faces for BotAvatar.tsx.
+ *
+ * This file is imported after styles.css (one extra line in main.tsx) on purpose: it re-skins the
+ * avatar classes that used to live in the "6 avatars" section — flat coloured silhouettes instead of
+ * grey/purple gradient tiles with a white glyph. Nothing outside `.avatar*` is touched, so the rest
+ * of the layout keeps working unchanged.
+ *
+ * Rules for the drawings themselves: flat fill only (no gradients, no `<defs>` ids — several copies
+ * of one avatar share a page), no strokes, no images, no fonts, no network.
+ */
+
+.avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 33%;
+  color: #8a91a6;
+  /* The old style painted a gradient tile; the silhouette is the colour now. */
+  background: none;
+  box-shadow: none;
+  transition: transform 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  /* A transform on the tile would leave a scroll jitter on the inline-flex baseline. */
+  transform-origin: 50% 50%;
+}
+
+.avatar > svg.avatar-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.avatar-sm {
+  width: 26px;
+  height: 26px;
+}
+
+.avatar-md {
+  width: 32px;
+  height: 32px;
+}
+
+.avatar-lg {
+  width: 40px;
+  height: 40px;
+}
+
+/* Flat per-role colour. `currentColor` on the SVG path means one rule owns both. */
+.avatar-role-coordinator {
+  color: #7c6cf2;
+  background: none;
+}
+
+.avatar-role-researcher {
+  color: #22b8c6;
+  background: none;
+}
+
+.avatar-role-writer {
+  color: #f28a3c;
+  background: none;
+}
+
+.avatar-role-designer {
+  color: #5c8dee;
+  background: none;
+}
+
+.avatar-role-critic {
+  color: #35b978;
+  background: none;
+}
+
+.avatar-role-builder {
+  color: #efa93a;
+  background: none;
+}
+
+.avatar-role-other {
+  color: #f06e9e;
+  background: none;
+}
+
+.avatar-user {
+  color: #8a91a6;
+  background: none;
+}
+
+/* ------------------------------------------------------------------ eyes */
+
+/*
+ * Blink: squash the eye group vertically around its own bounding box.
+ * `transform-box: fill-box` is what makes `transform-origin: center` mean "the middle of these two
+ * eyes" rather than "the middle of the 48×48 canvas", so eyes stay put while the lids close.
+ * `animation-duration` and `animation-delay` are written inline per avatar — see blinkTiming().
+ */
+.avatar-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-name: avatar-blink;
+  animation-duration: 5.4s;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-delay: -1.3s;
+}
+
+@keyframes avatar-blink {
+  0%,
+  94%,
+  100% {
+    transform: scaleY(1);
+  }
+  /* ~48ms shut, ~48ms open at a 5s cycle: a wink, not a nap. */
+  95% {
+    transform: scaleY(0.2);
+  }
+  96% {
+    transform: scaleY(1);
+  }
+}
+
+/* ---------------------------------------------------------------- status */
+
+/* The ring is drawn in the bot's own colour so an active monster glows like itself. */
+.avatar.is-active::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 40%;
+  border: 2px solid currentColor;
+  box-shadow: 0 0 10px currentColor;
+  opacity: 0.55;
+  pointer-events: none;
+  animation: avatar-active-ring 2.4s ease-in-out infinite;
+}
+
+@keyframes avatar-active-ring {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.08);
+  }
+}
+
+/* ----------------------------------------------------------------- hover */
+
+/* A small lift, no spring overshoot: avatars sit next to text and must not wobble it. */
+.avatar:not(.is-plain):hover,
+.bot-row:hover .avatar,
+.msg:hover .avatar {
+  transform: translateY(-2px) scale(1.06);
+}
+
+/* ------------------------------------------------------------- modifiers */
+
+/*
+ * Face piles are 18px (styles.css) and overlap by 6px. The old white box-shadow ring would draw a
+ * white square behind the transparent corners, so replace it with a halo that follows the cut-out
+ * silhouette instead.
+ */
+.chat-faces .avatar {
+  box-shadow: none;
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.95));
+}
+
+.avatar.is-plain::after {
+  display: none;
+}
+
+/* --------------------------------------------------------- reduced motion */
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar,
+  .avatar:not(.is-plain):hover,
+  .bot-row:hover .avatar,
+  .msg:hover .avatar {
+    transform: none;
+    transition: none;
+  }
+
+  /* Eyes stay open: killing the animation must not leave the closed frame behind. */
+  .avatar-eyes {
+    animation: none;
+    transform: none;
+  }
+
+  .avatar.is-active::after {
+    animation: none;
+    opacity: 0.8;
+    transform: none;
+  }
+}

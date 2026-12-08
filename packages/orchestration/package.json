@@ -1,0 +1,14 @@
+{
+  "name": "@botcrew/orchestration",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "botcrew": { "layer": "L4" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@botcrew/protocol": "*",
+    "zod": "^4.0.0"
+  }
+}

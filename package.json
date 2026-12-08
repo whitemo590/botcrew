@@ -1,0 +1,42 @@
+{
+  "name": "botcrew",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-bot collaboration demo — the patterns, not the product.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "node --experimental-strip-types --no-warnings scripts/dev.ts",
+    "server": "node --experimental-strip-types --no-warnings apps/server/src/main.ts",
+    "web": "vite --config apps/web/vite.config.ts",
+    "build": "vite build --config apps/web/vite.config.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "boundaries": "node --experimental-strip-types --no-warnings scripts/boundaries.ts",
+    "matrix": "node --experimental-strip-types --no-warnings scripts/policy-matrix/matrix.ts",
+    "test": "node --experimental-strip-types --no-warnings scripts/run-tests.ts",
+    "check": "npm run typecheck && npm run boundaries && npm run matrix && npm run test",
+    "e2e": "node --experimental-strip-types --no-warnings scripts/demo.ts",
+    "full-run": "node --experimental-strip-types --no-warnings scripts/full-run.ts"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.18.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.9.2",
+    "vite": "^6.0.7"
+  }
+}

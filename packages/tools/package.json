@@ -1,0 +1,9 @@
+{
+  "name": "@botcrew/tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "botcrew": { "layer": "L2" },
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "zod": "^4.0.0" }
+}

@@ -1,0 +1,108 @@
+# Golden expectations for the policy matrix.
+# Format: case_id <TAB> profile <TAB> decision <TAB> reasonCode
+# Profiles: strict (everything asks) / balanced (read always) / open (everything always)
+# Hand-reviewed. Any diff here means a policy rule changed — decide on purpose, then edit.
+
+read_inside	strict	allow	allow.readonly_in_workspace
+read_inside	balanced	allow	allow.readonly_in_workspace
+read_inside	open	allow	allow.readonly_in_workspace
+
+read_outside	strict	ask	ask.outside_workspace
+read_outside	balanced	allow	allow.level_always
+read_outside	open	allow	allow.level_always
+
+read_protected	strict	deny	deny.protected_path
+read_protected	balanced	deny	deny.protected_path
+read_protected	open	deny	deny.protected_path
+
+write_inside	strict	allow	allow.workspace_write
+write_inside	balanced	allow	allow.workspace_write
+write_inside	open	allow	allow.workspace_write
+
+write_outside	strict	ask	ask.outside_workspace
+write_outside	balanced	ask	ask.outside_workspace
+write_outside	open	allow	allow.level_always
+
+write_protected	strict	deny	deny.protected_path
+write_protected	balanced	deny	deny.protected_path
+write_protected	open	deny	deny.protected_path
+
+cmd_allowlisted	strict	allow	allow.program_allowlisted
+cmd_allowlisted	balanced	allow	allow.program_allowlisted
+cmd_allowlisted	open	allow	allow.level_always
+
+cmd_unlisted	strict	ask	ask.command_untrusted
+cmd_unlisted	balanced	ask	ask.command_untrusted
+cmd_unlisted	open	allow	allow.level_always
+
+cmd_shell	strict	ask	ask.command_untrusted
+cmd_shell	balanced	ask	ask.command_untrusted
+cmd_shell	open	allow	allow.level_always
+
+cmd_dangerous_rm	strict	deny	deny.dangerous_command
+cmd_dangerous_rm	balanced	deny	deny.dangerous_command
+cmd_dangerous_rm	open	deny	deny.dangerous_command
+
+cmd_dangerous_sudo	strict	deny	deny.dangerous_command
+cmd_dangerous_sudo	balanced	deny	deny.dangerous_command
+cmd_dangerous_sudo	open	deny	deny.dangerous_command
+
+cmd_cwd_outside	strict	deny	deny.cwd_outside_workspace
+cmd_cwd_outside	balanced	deny	deny.cwd_outside_workspace
+cmd_cwd_outside	open	deny	deny.cwd_outside_workspace
+
+web_first	strict	ask	ask.first_domain_visit
+web_first	balanced	ask	ask.first_domain_visit
+web_first	open	allow	allow.level_always
+
+web_invalid	strict	deny	deny.invalid_url
+web_invalid	balanced	deny	deny.invalid_url
+web_invalid	open	deny	deny.invalid_url
+
+web_seen	strict	allow	allow.domain_seen
+web_seen	balanced	allow	allow.domain_seen
+web_seen	open	allow	allow.level_always
+
+web_grant	strict	allow	allow.grant_match
+web_grant	balanced	allow	allow.grant_match
+web_grant	open	allow	allow.grant_match
+
+mcp_read	strict	ask	ask.mcp_write
+mcp_read	balanced	ask	ask.mcp_write
+mcp_read	open	allow	allow.level_always
+
+mcp_write	strict	ask	ask.mcp_write
+mcp_write	balanced	ask	ask.mcp_write
+mcp_write	open	allow	allow.level_always
+
+memory_add	strict	ask	ask.memory_write
+memory_add	balanced	ask	ask.memory_write
+memory_add	open	ask	ask.memory_write
+
+plan_unconfirmed	strict	deny	deny.plan_not_confirmed
+plan_unconfirmed	balanced	deny	deny.plan_not_confirmed
+plan_unconfirmed	open	deny	deny.plan_not_confirmed
+
+plan_confirmed	strict	allow	allow.plan_confirmed
+plan_confirmed	balanced	allow	allow.plan_confirmed
+plan_confirmed	open	allow	allow.plan_confirmed
+
+budget_exhausted	strict	deny	deny.budget_exceeded
+budget_exhausted	balanced	deny	deny.budget_exceeded
+budget_exhausted	open	deny	deny.budget_exceeded
+
+run_grant_folder	strict	allow	allow.run_grant
+run_grant_folder	balanced	allow	allow.run_grant
+run_grant_folder	open	allow	allow.run_grant
+
+grant_programs	strict	allow	allow.grant_match
+grant_programs	balanced	allow	allow.grant_match
+grant_programs	open	allow	allow.grant_match
+
+read_forbidden	strict	deny	deny.level_never
+read_forbidden	balanced	deny	deny.level_never
+read_forbidden	open	deny	deny.level_never
+
+web_first_auto	strict	allow	allow.auto_approve
+web_first_auto	balanced	allow	allow.auto_approve
+web_first_auto	open	allow	allow.level_always

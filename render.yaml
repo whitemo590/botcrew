@@ -1,0 +1,48 @@
+# One-click deploy to Render (free tier, native Node runtime — no Docker required).
+#
+# The defaults below are deliberately restrictive: this is a public URL, so anyone who opens it
+# can chat with the bots and approve their own requests. Subprocess execution is turned off and
+# the permission profile is `strict`; the only capabilities left are file read/write inside the
+# instance's workspace, and web fetch (which asks per domain).
+#
+# Build and start commands are the same ones verified locally (`npm ci`, `vite build`, and the
+# server running TypeScript directly), so a Render build is not a different code path.
+services:
+  - type: web
+    name: botcrew
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --no-audit --no-fund && npx vite build --config apps/web/vite.config.ts
+    startCommand: node --experimental-strip-types --no-warnings apps/server/src/main.ts
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 22.12.0
+      - key: PERMISSION_PROFILE
+        value: strict
+      # No subprocesses on a public box: the demo still shows plan/approval/audit, but cannot
+      # run commands on someone else's server.
+      - key: ALLOWED_PROGRAMS
+        value: ""
+      - key: BUDGET_USD
+        value: "0.2"
+      - key: APPROVAL_TTL_MS
+        value: "300000"
+      - key: MODEL_PROVIDER
+        value: openai
+      - key: MODEL_NAME
+        value: deepseek-chat
+      - key: API_BASE
+        value: https://api.deepseek.com
+      - key: MODEL_PRICE_IN
+        value: "0.27"
+      - key: MODEL_PRICE_OUT
+        value: "1.10"
+      # Fill this in the Render dashboard. Never commit it.
+      - key: API_KEY
+        sync: false
+      # Lets a visitor see the orchestration flow before spending any tokens.
+      - key: DEV_PLAN_INJECT
+        value: "1"

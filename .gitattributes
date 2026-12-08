@@ -1,0 +1,13 @@
+# Deterministic line endings: the repo is authored on Windows and deployed to Linux.
+# Without this, a Dockerfile or render.yaml checked out with CRLF breaks on the build host.
+* text=auto eol=lf
+
+# Windows-only helpers keep their native endings.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary-ish assets must not be line-ending converted.
+*.png binary
+*.jpg binary
+*.woff2 binary

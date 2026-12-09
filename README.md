@@ -170,14 +170,28 @@ start: node --experimental-strip-types --no-warnings apps/server/src/main.ts
 
 ### 公开实例的默认安全值
 
-只要 `PUBLIC_DEMO=1`（Zeabur / Render 的配置文件里已经写好），服务端会强制两件事：
+两个开关管两件事，**故意不合并**：
 
-| 行为 | 原因 |
-|---|---|
-| **禁用所有子进程**（忽略 `ALLOWED_PROGRAMS`） | 公网 = 任何人都能点「允许」。不禁用等于把你的 shell 交给陌生人 |
-| **设置只读**（`settings.update` 返回 `settings.locked`） | 否则第一个访客就能把模型改到他自己的网关，并把他的 key 写进你的数据库 |
+| 变量 | 默认 | 管什么 |
+|---|---|---|
+| `PUBLIC_DEMO=1` | 关 | **安全**：禁用所有子进程（忽略 `ALLOWED_PROGRAMS`）。公网 = 任何人都能点「允许」，不禁用等于把你的 shell 交给陌生人 |
+| `LOCK_SETTINGS=1` | 跟随 `PUBLIC_DEMO` | **所有权**：`settings.update` 返回 `settings.locked`，访客不能把模型改到他自己的网关、也不能把 key 写进你的库 |
 
 再配合 `PERMISSION_PROFILE=strict`（读也询问）和 `BUDGET_USD=0.2`（单会话硬上限）。**仍然建议线上用单独申请的限额 key**，审批卡是给访客自己点的，预算只是兜底。
+
+拆开的理由很实际：**你自己**要在隧道上填 key，需要 `LOCK_SETTINGS=0`，但不需要把 shell 一起交出去。
+
+```sh
+# 配置阶段：能改设置，仍然不能执行命令
+docker run -d --name botcrew -p 8787:8787 -v botcrew-data:/app/.data \
+  -e PUBLIC_DEMO=1 -e LOCK_SETTINGS=0 botcrew
+
+# 配完锁回去（卷里的配置还在）
+docker rm -f botcrew && docker run -d --name botcrew -p 8787:8787 -v botcrew-data:/app/.data \
+  -e PUBLIC_DEMO=1 botcrew
+```
+
+锁定时设置页**顶部**会说明原因、保存按钮置灰 —— 不再显示「策略引擎拒绝了这次操作」这种看了也不知道怎么办的提示。
 
 **平台限制（如实说）**：免费实例会休眠，且磁盘是临时的 —— SQLite 存在实例里，重启/重新部署后会话历史会清空。本地跑 `npm run dev` 时历史是持久的；这条限制来自托管平台，不是代码。
 

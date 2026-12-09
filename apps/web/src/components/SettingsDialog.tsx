@@ -193,6 +193,13 @@ export function SettingsDialog() {
         </header>
 
         <div className="modal-body">
+          {settings.locked ? (
+            <p className="settings-locked">
+              这个实例的配置是<strong>只读</strong>的（公开演示模式）：可以查看当前状态，但不能修改模型或写入密钥。
+              想自己配置，本机跑 <code>npm run dev</code>；容器则加 <code>PUBLIC_DEMO=0</code>
+              或 <code>LOCK_SETTINGS=0</code> 后重启。
+            </p>
+          ) : null}
           <section className="settings-group">
             <h3>模型</h3>
 
@@ -384,7 +391,8 @@ export function SettingsDialog() {
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy || !dirty}
+            disabled={busy || !dirty || settings.locked}
+            title={settings.locked ? "公开演示模式下配置已锁定" : undefined}
             onClick={() => {
               void onSave();
             }}

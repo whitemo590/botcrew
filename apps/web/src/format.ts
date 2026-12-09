@@ -373,6 +373,11 @@ const RPC_TEXT: Record<number, string> = {
 
 export function describeRpcError(error: unknown): string {
   if (error instanceof RpcError) {
+    // A locked instance is not a policy refusal; saying "策略引擎拒绝了" here is actively
+    // misleading, because the user's own action was refused for a different reason.
+    if (error.message === "settings.locked") {
+      return "这个实例的配置是只读的（公开演示模式）。设置被锁定，避免访客改动模型或写入自己的密钥。";
+    }
     const known = RPC_TEXT[error.code];
     if (known !== undefined) return known;
     return `请求失败（${error.code}）：${error.message}`;

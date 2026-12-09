@@ -102,7 +102,7 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
   register("settings.get", async () => app.getSettings());
 
   register("settings.update", async (raw) => {
-    if (app.config.publicDemo) {
+    if (app.config.lockSettings) {
       // Read-only on a public instance: the owner's configuration is not a visitor's to change.
       throw new RpcError(RpcCode.policyDenied, "settings.locked");
     }

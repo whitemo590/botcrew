@@ -61,6 +61,11 @@ export interface AppConfig {
    * own provider and store their key in the owner's database.
    */
   publicDemo: boolean;
+  /**
+   * Separate from `publicDemo` on purpose: a tunnel owner may want to configure the model
+   * themselves while the instance is still reachable by strangers.
+   */
+  lockSettings: boolean;
 }
 
 export type Emit = (event: string, payload: unknown) => void;

@@ -32,6 +32,16 @@ async function main(): Promise<void> {
 
   const sandbox = (process.env["SANDBOX"] ?? "whitelist") === "docker" ? "docker" : "whitelist";
   const publicDemo = process.env["PUBLIC_DEMO"] === "1";
+  /**
+   * Two separate concerns, deliberately not one flag:
+   * - `publicDemo` is about safety  — strangers must not get a shell.
+   * - `lockSettings` is about ownership — strangers must not repoint the model.
+   * A tunnel owner often wants the second off while configuring, and it defaults to on whenever
+   * the instance is public.
+   */
+  const lockSettings = process.env["LOCK_SETTINGS"] === undefined
+    ? publicDemo
+    : process.env["LOCK_SETTINGS"] === "1";
 
   // Built once and then mutated in place by Settings: policy and plan creation read these
   // knobs per call, so a save takes effect without rebuilding the app.
@@ -52,6 +62,7 @@ async function main(): Promise<void> {
     isolationNote: isolationNote(sandbox),
     sandbox,
     publicDemo,
+    lockSettings,
   };
 
   const modelSource = createModelSource({
@@ -60,6 +71,7 @@ async function main(): Promise<void> {
     runtime: config,
     workspace: paths.workspace,
     permissionProfile: permissionProfileName(),
+    lockSettings,
   });
   // Stored settings win over `.env`, so a restart does not silently revert a UI change.
   modelSource.applyStoredRuntime();

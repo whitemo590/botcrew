@@ -39,6 +39,8 @@ export const SettingsViewSchema = z.strictObject({
   workspace: z.string(),
   /** Surfaced verbatim in Settings so nobody believes Windows has command isolation. */
   isolationNote: z.string(),
+  /** True when `settings.update` will be refused (public demo). The UI disables the form. */
+  locked: z.boolean(),
 });
 export type SettingsView = z.infer<typeof SettingsViewSchema>;
 

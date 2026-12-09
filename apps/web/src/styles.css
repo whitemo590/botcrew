@@ -1,5 +1,5 @@
 /* =========================================================================
-   BotCrew — visual system
+   BotCrew 鈥?visual system
    1  tokens
    2  reset & base
    3  utilities
@@ -37,7 +37,7 @@
   --text-muted: #5e6678;
   --text-faint: #98a0b4;
 
-  /* lines — hairlines, not grey blocks */
+  /* lines 鈥?hairlines, not grey blocks */
   --line: rgba(17, 24, 39, 0.075);
   --line-strong: rgba(17, 24, 39, 0.13);
   --line-glass: rgba(255, 255, 255, 0.6);
@@ -180,7 +180,7 @@ button {
   background: rgba(90, 90, 214, 0.18);
 }
 
-/* Thin, quiet scrollbars — they set the tone for the whole surface. */
+/* Thin, quiet scrollbars 鈥?they set the tone for the whole surface. */
 * {
   scrollbar-width: thin;
   scrollbar-color: rgba(17, 24, 39, 0.16) transparent;
@@ -2953,3 +2953,25 @@ button {
   color: var(--text-faint);
 }
 
+
+/* ---- 21 settings locked ---- */
+.settings-locked {
+  margin: 0 0 16px;
+  padding: 11px 13px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--r-md);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.settings-locked code {
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}

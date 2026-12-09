@@ -55,6 +55,8 @@ export function createModelSource(input: {
   runtime: RuntimeKnobs;
   workspace: string;
   permissionProfile: PermissionProfile;
+  /** Read-only settings: the UI must explain this instead of pretending the save failed. */
+  lockSettings: boolean;
 }): ModelSource {
   const { db, env, runtime } = input;
   let cached: { signature: string; port: ModelPort } | null = null;
@@ -153,6 +155,7 @@ export function createModelSource(input: {
       },
       workspace: input.workspace,
       isolationNote: isolationNote("whitelist"),
+      locked: input.lockSettings,
     };
   }
 

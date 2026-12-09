@@ -175,16 +175,52 @@ start: node --experimental-strip-types --no-warnings apps/server/src/main.ts
 
 **平台限制（如实说）**：免费实例会休眠，且磁盘是临时的 —— SQLite 存在实例里，重启/重新部署后会话历史会清空。本地跑 `npm run dev` 时历史是持久的；这条限制来自托管平台，不是代码。
 
-### Docker（备选）
+### Docker（已实测通过）
 
 ```sh
 docker build -t botcrew .
-docker run -p 8787:8787 -e PUBLIC_DEMO=1 -e API_KEY=... botcrew
+docker run -d --name botcrew -p 8787:8787 \
+  -e PUBLIC_DEMO=1 -e PERMISSION_PROFILE=strict \
+  -e DEV_PLAN_INJECT=1 -e SEED_DEMO_PLAN=1 \
+  botcrew
+# → http://localhost:8787
 ```
 
-多阶段构建：构建阶段装 devDependencies 并 `vite build`，运行阶段只装生产依赖并直接跑 TypeScript（服务端没有构建产物）。
+![容器里跑起来的界面](docs/ui-docker.png)
 
-> 注意：这个 Dockerfile **没有在本机做过真实镜像构建** —— 这台机器的 Docker Hub 连不通（`auth.docker.io` 超时）。两个阶段的关键步骤是分别验证过的（`npm ci --omit=dev` 15 个包、`vite build` 通过、服务用同样的命令启动并响应 `/health`），但 `docker build` 本身没有跑通。
+实测记录（这台机器，2026-12-09）：
+
+| 项 | 结果 |
+|---|---|
+| 镜像 | 243 MB，构建 42 秒 |
+| 启动 | migrations 自动执行、`/health` 返回 `{"ok":true}`、首页是真页面 |
+| 业务链路 | WebSocket RPC 通、6 个 bot、种子群聊带 6 个成员 |
+| 公开模式 | `settings.update` 被拒（`settings.locked`） |
+| 计划注入 | `dev.injectPlan` 出 5 步 → 启动 → 无模型时按预期 blocked |
+| 容器重启 | `docker restart` 后会话与消息仍在（`docker rm` 才丢） |
+
+想持久化数据，挂两个卷：
+
+```sh
+docker run -d --name botcrew -p 8787:8787 \
+  -v botcrew-data:/app/.data -v botcrew-workspace:/app/workspace \
+  -e PUBLIC_DEMO=1 botcrew
+```
+
+**两个踩过的坑，写在这里省得你再踩：**
+
+1. **Node 必须 ≥ 22.13。** `node:sqlite` 在 22.12 需要 `--experimental-sqlite`，否则容器启动即 `ERR_UNKNOWN_BUILTIN_MODULE`。所以 Dockerfile 用 `node:22-slim`（当前解析到 22.23.5），`.nvmrc` 与 `render.yaml` 的 `NODE_VERSION` 也统一到了 22.23.5，`engines` 收紧为 `>=22.13`。
+2. **构建阶段要拷根 `tsconfig.json`。** `apps/web/tsconfig.json` 里 `extends: "../../tsconfig.json"`，漏了它 `vite build` 会报 `failed to resolve "extends"` —— 本地构建永远发现不了，因为根文件本来就在那儿。
+
+**Docker Hub 连不通时**（国内常见，`registry-1.docker.io` 超时），从镜像源拉再打回标准 tag，Dockerfile 不用改：
+
+```sh
+docker pull docker.m.daocloud.io/library/node:22-slim
+docker tag  docker.m.daocloud.io/library/node:22-slim node:22-slim
+docker build -t botcrew .
+```
+
+实测可用的源：`docker.m.daocloud.io`、`docker.1ms.run`、`dockerproxy.net`。
 
 ## 结构
 
@@ -234,14 +270,15 @@ scripts/
 | 类型 | `tsc` 全仓，`strict` + `erasableSyntaxOnly` + `noUncheckedIndexedAccess` | 0 报错 |
 | 分层 | 8 个包、依赖方向、`node:child_process`/`node:fs` 权限、跨包相对路径 | 0 违规 |
 | 策略矩阵 | 3 权限档 × 26 例 = 78 行，逐字节比对 + deny 自证 + 词表校验 | 通过 |
-| 单元/集成测试 | peer 契约、grant 边界、许可票、补丁、12 条计划校验、引擎调度/重试/恢复/确认门、记忆分层 | 44/44 |
-| 端到端 | `scripts/demo.ts`：起真实服务 → 注入计划 → 跑到终态 → 查审计 | 通过 |
+| 单元/集成测试 | peer 契约、grant 边界、许可票、补丁、12 条计划校验、引擎调度/重试/恢复/确认门、记忆分层、工具结果序列化 | 49/49 |
+| 端到端（无模型） | `scripts/demo.ts`：起真实服务 → 注入计划 → 跑到终态 → 查审计 | 通过 |
+| 端到端（真实模型） | `scripts/full-run.ts`：注入计划 → 自动放行审批 → 5 步跑完 | 通过（$0.0226） |
+| 容器化 | `docker build` → `run` → `/health` → WebSocket RPC → `restart` 后数据仍在 | 通过（243 MB / 42s） |
 
 **没有验证到的部分（如实说明）**：
 
-- **审批卡的完整链路**只做了类型检查和策略矩阵层面的验证。要在真实环境看到审批卡，需要在 `.env` 里配好模型，让 Bot 真的发起一次「写工作区外文件」或「首次访问某域名」。
-- **MCP** 的客户端（`packages/tools/src/mcp.ts`）在工具包里做过真实 stdio 冒烟，但服务端的进程管理与审批联动没有端到端跑过。
-- **前端**按接口契约实现，截图验证了计划卡、交接卡、待办、Bot 列表；审批卡、记忆卡、审计分页、断线重连只做了类型与构建验证。
+- **MCP** 的客户端（`packages/tools/src/mcp.ts`）做过真实 stdio 冒烟，但服务端的进程托管与审批联动没有端到端跑过。
+- **真实托管平台**（Zeabur / HF / Render）的部署没跑过 —— 需要账号；容器镜像本身是实测过的，配置见上面「部署」一节。
 
 ---
 

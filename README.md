@@ -162,6 +162,12 @@ build: npm ci && npx vite build --config apps/web/vite.config.ts
 start: node --experimental-strip-types --no-warnings apps/server/src/main.ts
 ```
 
+### 前端怎么找到服务端
+
+页面和 RPC 由同一个服务端托管时，前端按 `window.location` 推导地址（`https` → `wss:`），所以隧道、自定义域名、PaaS 分配的任何域名都能直接工作。只有前后端分域部署时，才需要在**构建期**用 `VITE_WS_URL` 覆盖。
+
+> 这里曾经硬编码成 `ws://localhost:8787/rpc`：本机看一切正常，一旦挂到公网，每个访客的浏览器都去连**他自己电脑**的 localhost，页面永远停在「正在连接」。已改成按页面 origin 推导，并用 CDP 的 `Network.webSocketCreated` 验证过实际拨号地址。
+
 ### 公开实例的默认安全值
 
 只要 `PUBLIC_DEMO=1`（Zeabur / Render 的配置文件里已经写好），服务端会强制两件事：

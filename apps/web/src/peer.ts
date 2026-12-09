@@ -27,12 +27,21 @@ export interface PeerBridge {
   onResyncNeeded(): void;
 }
 
-const DEFAULT_WS_URL = "ws://localhost:8787/rpc";
+/**
+ * Where the RPC socket lives. When the page is served by the very same server that speaks RPC
+ * (the normal case, local or behind a tunnel/domain), the answer is "wherever this page came
+ * from" — a hardcoded localhost would make every public visitor dial their own machine.
+ */
+function defaultWsUrl(): string {
+  if (typeof window === "undefined") return "ws://localhost:8787/rpc";
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/rpc`;
+}
 
 /** Vite's env index signature is `any`; launder it through `unknown` before narrowing. */
 const envUrl: unknown = import.meta.env.VITE_WS_URL;
 export const WS_URL =
-  typeof envUrl === "string" && envUrl.trim().length > 0 ? envUrl.trim() : DEFAULT_WS_URL;
+  typeof envUrl === "string" && envUrl.trim().length > 0 ? envUrl.trim() : defaultWsUrl();
 
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 10_000;

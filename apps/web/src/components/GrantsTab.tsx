@@ -11,6 +11,7 @@ export function GrantsTab() {
 
   const [botId, setBotId] = useState("");
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null);
+  const [showRevoked, setShowRevoked] = useState(false);
 
   useEffect(() => {
     if (botId !== "" || bots.length === 0) return;
@@ -23,11 +24,11 @@ export function GrantsTab() {
   const version = botId === "" ? 0 : (versions[botId] ?? 0);
 
   useEffect(() => {
-    if (botId !== "") void loadGrants(botId);
-  }, [botId, version]);
+    if (botId !== "") void loadGrants(botId, showRevoked);
+  }, [botId, version, showRevoked]);
 
   const grants = botId === "" ? undefined : grantsByBot[botId];
-  const visible = grants?.filter((grant) => grant.revokedAt === null) ?? [];
+  const visible = grants?.filter((grant) => showRevoked || grant.revokedAt === null) ?? [];
 
   async function revoke(grantId: string): Promise<void> {
     setBusyGrantId(grantId);
@@ -55,6 +56,14 @@ export function GrantsTab() {
             </option>
           ))}
         </select>
+        <label className="switch grants-switch">
+          <input
+            type="checkbox"
+            checked={showRevoked}
+            onChange={(event) => setShowRevoked(event.target.checked)}
+          />
+          <span>含已撤销</span>
+        </label>
       </div>
 
       <div className="grants-scroll">
@@ -74,16 +83,20 @@ export function GrantsTab() {
               <div className="grant-meta">
                 <span>{grant.conversationId === null ? "对该 Bot 生效" : "仅本会话"}</span>
                 <span>{formatTime(grant.createdAt)}</span>
-                <button
-                  type="button"
-                  className="btn btn-small btn-danger"
-                  disabled={busyGrantId === grant.id}
-                  onClick={() => {
-                    void revoke(grant.id);
-                  }}
-                >
-                  撤销
-                </button>
+                {grant.revokedAt === null ? (
+                  <button
+                    type="button"
+                    className="btn btn-small btn-danger"
+                    disabled={busyGrantId === grant.id}
+                    onClick={() => {
+                      void revoke(grant.id);
+                    }}
+                  >
+                    撤销
+                  </button>
+                ) : (
+                  <span className="badge badge-revoked">已撤销</span>
+                )}
               </div>
             </li>
           ))}

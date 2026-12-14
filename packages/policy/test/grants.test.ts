@@ -63,3 +63,10 @@ test("a grant for one server does not leak to another", () => {
     false,
   );
 });
+
+test("a category grant covers exactly one action kind", () => {
+  const scope = { kind: "category" as const, category: "web_fetch" as const };
+  assert.equal(scopeCovers(scope, "web_fetch", { host: "example.com" }, []), true);
+  assert.equal(scopeCovers(scope, "command", { argv0: "node", cwd: "/ws" }, []), false);
+  assert.equal(scopeCovers(scope, "file_write", { resolvedPath: "/ws/x" }, []), false);
+});

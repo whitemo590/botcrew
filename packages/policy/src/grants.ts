@@ -66,6 +66,8 @@ export function scopeCovers(
       if (facts.serverId !== scope.serverId) return false;
       // A read-only grant can never authorise a write tool.
       return facts.write ? scope.write : true;
+    case "category":
+      return category === scope.category;
     default:
       return false;
   }

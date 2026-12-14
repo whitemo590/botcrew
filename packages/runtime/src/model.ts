@@ -69,6 +69,68 @@ function usdFor(config: ModelConfig, inTok: number, outTok: number): number {
   return (inTok / 1e6) * config.priceInPerMTok + (outTok / 1e6) * config.priceOutPerMTok;
 }
 
+const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
+const MAX_ATTEMPTS = 3;
+const FETCH_TIMEOUT_MS = Number(process.env["MODEL_TIMEOUT_MS"] ?? 120_000);
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+
+/**
+ * Retry the *initial* request on the statuses a provider actually uses for "try again".
+ * The stream itself is not replayed: a half-written answer is not something we can resume.
+ */
+async function fetchWithRetry(
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string },
+  signal: AbortSignal,
+): Promise<Response> {
+  let last: Response | null = null;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+    if (signal.aborted) throw new Error("model.aborted");
+    const controller = new AbortController();
+    const onAbort = (): void => controller.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, FETCH_TIMEOUT_MS);
+    timer.unref?.();
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal });
+      if (
+        response.ok ||
+        !RETRY_STATUS.has(response.status) ||
+        attempt === MAX_ATTEMPTS - 1
+      ) {
+        return response;
+      }
+      last = response;
+      const retryAfter = Number(response.headers.get("retry-after") ?? "0");
+      const wait =
+        retryAfter > 0
+          ? Math.min(retryAfter * 1000, 10_000)
+          : 400 * 2 ** attempt + Math.random() * 200;
+      await sleep(wait);
+    } catch (error) {
+      if (timedOut) throw new Error("model.timeout");
+      if (signal.aborted) throw new Error("model.aborted");
+      if (attempt === MAX_ATTEMPTS - 1) throw error;
+      await sleep(400 * 2 ** attempt);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+  // Unreachable in practice: the loop returns on the last attempt.
+  if (last !== null) return last;
+  throw new Error("model.retry_exhausted");
+}
+
 export function createModelPort(config: ModelConfig): ModelPort {
   return {
     stream(req) {
@@ -95,15 +157,18 @@ async function* openaiStream(
     tool_choice: "auto",
   };
 
-  const res = await fetch(`${config.apiBase}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${config.apiKey}`,
+  const res = await fetchWithRetry(
+    `${config.apiBase}/chat/completions`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-    signal: req.signal,
-  });
+    req.signal,
+  );
 
   if (!res.ok || res.body === null) {
     throw new Error(`model.http_${res.status}`);
@@ -227,16 +292,19 @@ async function* anthropicStream(
     })),
   };
 
-  const res = await fetch(`${config.apiBase}/v1/messages`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": config.apiKey,
-      "anthropic-version": "2023-06-01",
+  const res = await fetchWithRetry(
+    `${config.apiBase}/v1/messages`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": config.apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-    signal: req.signal,
-  });
+    req.signal,
+  );
 
   if (!res.ok || res.body === null) {
     throw new Error(`model.http_${res.status}`);

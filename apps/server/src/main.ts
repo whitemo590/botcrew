@@ -5,6 +5,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { createPeer, Events, Methods, type Peer, type Port } from "@botcrew/protocol";
 import { createToolDefinitions } from "@botcrew/tools";
 import { createApp, type AppConfig } from "./app.ts";
+import { handleApi } from "./api.ts";
 import {
   ensureWorkspace,
   isolationNote,
@@ -19,6 +20,18 @@ import { seed } from "./seed.ts";
 import { createModelSource } from "./settings.ts";
 
 const PORT = Number(process.env["PORT"] ?? 8787);
+/**
+ * Local-first default: only the loopback interface. A container or a tunnel must say
+ * `HOST=0.0.0.0` explicitly, which makes "the whole LAN can reach my agent" a decision,
+ * not an accident.
+ */
+const HOST = process.env["HOST"] ?? "127.0.0.1";
+/** Optional shared secret for a tunnel/public instance; empty means "no token". */
+const AUTH_TOKEN = process.env["AUTH_TOKEN"] ?? "";
+const ALLOWED_ORIGINS = (process.env["ALLOWED_ORIGINS"] ?? "")
+  .split(",")
+  .map((value) => value.trim())
+  .filter((value) => value !== "");
 
 async function main(): Promise<void> {
   const paths = resolvePaths();
@@ -50,6 +63,7 @@ async function main(): Promise<void> {
     skillDir: join(paths.workspace, "skills"),
     budgetUsd: Number(process.env["BUDGET_USD"] ?? 0.5),
     confirmCostUsd: Number(process.env["CONFIRM_COST_USD"] ?? 0.05),
+    dailyBudgetUsd: Number(process.env["DAILY_BUDGET_USD"] ?? 0),
     // A public instance never gets to spawn processes, whatever ALLOWED_PROGRAMS says.
     allowedPrograms: publicDemo
       ? []
@@ -63,6 +77,7 @@ async function main(): Promise<void> {
     sandbox,
     publicDemo,
     lockSettings,
+    shareSecret: process.env["SHARE_SECRET"] ?? process.env["AUTH_TOKEN"] ?? "",
   };
 
   const modelSource = createModelSource({
@@ -104,8 +119,76 @@ async function main(): Promise<void> {
 
   await app.recover();
 
-  const http = createServer((req, res) => serveStatic(req, res, paths.webDist));
-  const wss = new WebSocketServer({ server: http, path: "/rpc" });
+  // One worker is enough for a local product; it picks up due schedules at most every 30s.
+  const scheduleTimer = setInterval(() => {
+    void app.tickSchedules(Date.now()).catch((error) => {
+      console.error("schedule tick failed", (error as Error).message);
+    });
+  }, 30_000);
+  scheduleTimer.unref();
+
+  const http = createServer((req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+      if (url.pathname.startsWith("/api/")) {
+        void handleApi(req, res, url, {
+          app,
+          authToken: AUTH_TOKEN,
+          publicDemo,
+          allowedOrigins: ALLOWED_ORIGINS,
+        }).catch((error) => {
+          if (!res.headersSent) {
+            res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ error: "internal" }));
+          }
+          console.error("api failed", (error as Error).message);
+        });
+        return;
+      }
+      if (url.pathname.startsWith("/share/")) {
+        const jobId = decodeURIComponent(url.pathname.slice("/share/".length));
+        const html = app.readSharedReceipt(jobId, url.searchParams.get("token") ?? "");
+        if (html === null) {
+          res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+          res.end("Not found");
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(html);
+        return;
+      }
+    } catch {
+      // Fall through to static handling; a malformed URL should not crash the server.
+    }
+    serveStatic(req, res, paths.webDist);
+  });
+  const wss = new WebSocketServer({
+    server: http,
+    path: "/rpc",
+    /**
+     * Two cheap checks that close the "any website can drive my local agent" hole:
+     * a browser must come from the same host (or an explicitly allowed origin), and a tunnel
+     * may require a shared token. Non-browser clients (scripts) send no Origin and are allowed
+     * through the same token check.
+     */
+    verifyClient: (info, done) => {
+      const origin = info.origin ?? "";
+      const host = info.req.headers.host ?? "";
+      if (origin !== "" && !originAllowed(origin, host, ALLOWED_ORIGINS)) {
+        done(false, 403, "origin not allowed");
+        return;
+      }
+      if (AUTH_TOKEN !== "" && tokenFrom(info.req) !== AUTH_TOKEN) {
+        done(false, 401, "unauthorized");
+        return;
+      }
+      done(true);
+    },
+  });
 
   wss.on("connection", (socket: WebSocket) => {
     const port: Port = {
@@ -150,9 +233,13 @@ async function main(): Promise<void> {
     });
   });
 
-  http.listen(PORT, () => {
+  http.listen(PORT, HOST, () => {
     const current = modelSource.settings().model;
-    console.log(`BotCrew server  http://localhost:${PORT}`);
+    console.log(`BotCrew server  http://${HOST}:${PORT}`);
+    if (HOST !== "127.0.0.1" && HOST !== "localhost") {
+      console.log(`listen          ${HOST} (reachable from other machines)`);
+      if (AUTH_TOKEN === "") console.log("warning         no AUTH_TOKEN set; anyone who can reach this port can use it");
+    }
     console.log(`workspace       ${paths.workspace}`);
     console.log(`database        ${paths.dbPath}`);
     console.log(`conversation    ${conversation.id}`);
@@ -167,6 +254,7 @@ async function main(): Promise<void> {
   });
 
   const shutdown = (): void => {
+    clearInterval(scheduleTimer);
     for (const peer of peers) peer.dispose();
     app.dispose();
     wss.close();
@@ -222,6 +310,34 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, dist: string): v
   }
   res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" });
   res.end(readFileSync(file));
+}
+
+/**
+ * Same-origin by default; localhost origins are allowed so `npm run dev` (Vite on 5174, server
+ * on 8787) keeps working. Extra origins come from `ALLOWED_ORIGINS` for reverse-proxy setups
+ * that do not preserve the Host header.
+ */
+function originAllowed(origin: string, host: string, extra: string[]): boolean {
+  if (extra.includes(origin)) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (host !== "" && parsed.host.toLowerCase() === host.toLowerCase()) return true;
+  const hostname = parsed.hostname.toLowerCase();
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+}
+
+function tokenFrom(req: IncomingMessage): string {
+  const header = req.headers["x-botcrew-token"];
+  if (typeof header === "string" && header !== "") return header;
+  try {
+    return new URL(req.url ?? "", "http://localhost").searchParams.get("token") ?? "";
+  } catch {
+    return "";
+  }
 }
 
 main().catch((error) => {

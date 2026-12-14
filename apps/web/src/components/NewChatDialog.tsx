@@ -1,3 +1,4 @@
+import { useDismiss } from "./useDismiss.ts";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { roleLabel } from "../format.ts";
@@ -49,18 +50,13 @@ export function NewChatDialog() {
     return () => clearTimeout(timer);
   }, [open, bots]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent): void {
-      if (event.key === "Escape") closeNewChat();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
+  const dirty = title !== DEFAULT_GROUP_TITLE || directBotId !== null || members.length !== bots.length;
+  const dismiss = useDismiss(open, busy, dirty, closeNewChat);
   if (!open) return null;
 
-  const canCreate = bots.length > 0 && !busy;
+  const canCreate = !busy && (mode === "group"
+    ? title.trim().length > 0 && members.length > 0
+    : directBotId !== null);
 
   function toggleMember(botId: string): void {
     setMembers((current) =>
@@ -106,7 +102,7 @@ export function NewChatDialog() {
   const barStyle = { "--seg-index": Math.max(activeIndex, 0) } as CSSProperties;
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={closeNewChat}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={dismiss}>
       <section
         className="modal newchat"
         role="dialog"
@@ -123,7 +119,7 @@ export function NewChatDialog() {
                 : "和单个 Bot 一对一聊，别的 Bot 不会插话。"}
             </p>
           </div>
-          <button type="button" className="icon-btn" aria-label="关闭" onClick={closeNewChat}>
+          <button type="button" className="icon-btn" aria-label="关闭" disabled={busy} onClick={dismiss}>
             ×
           </button>
         </header>
@@ -252,7 +248,7 @@ export function NewChatDialog() {
                 ? "还没选 Bot"
                 : "1 对 1 会话"}
           </span>
-          <button type="button" className="btn btn-ghost" onClick={closeNewChat}>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={dismiss}>
             取消
           </button>
           <button

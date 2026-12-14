@@ -51,6 +51,45 @@ const SkillReadParams = z.strictObject({
   name: z.string().regex(/^[a-z0-9-]{1,40}$/),
 });
 
+const SkillListParams = z.strictObject({});
+
+export const skillListTool: ToolSpec = {
+  name: "skill_list",
+  description: "List the skill markdown files available in the configured skill directory.",
+  params: SkillListParams,
+  write: false,
+  category: "file_read",
+  run: async (ctx) => {
+    if (ctx.signal.aborted) return failure("aborted");
+    const skillRoot = await resolveWorkspacePath(ctx.workspace, ctx.skillDir);
+    if (!skillRoot.ok) return failure(skillRoot.reason);
+    try {
+      const entries = await fs.readdir(skillRoot.abs, { withFileTypes: true });
+      const skills: { name: string; title: string; bytes: number }[] = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+        const name = entry.name.slice(0, -3);
+        if (!/^[a-z0-9-]{1,40}$/.test(name)) continue;
+        const buffer = await fs.readFile(path.join(skillRoot.abs, entry.name));
+        const heading = buffer
+          .toString("utf8")
+          .replace(/^\uFEFF/, "")
+          .split(/\r?\n/)
+          .find((line) => line.startsWith("# "));
+        skills.push({
+          name,
+          title: heading === undefined ? name : heading.slice(2).trim().slice(0, 120),
+          bytes: buffer.byteLength,
+        });
+      }
+      skills.sort((a, b) => a.name.localeCompare(b.name));
+      return success({ skills }, `Found ${skills.length} skill(s)`);
+    } catch {
+      return success({ skills: [] }, "No skills directory");
+    }
+  },
+};
+
 export const skillReadTool: ToolSpec = {
   name: "skill_read",
   description: "Read one skill markdown file from the configured skill directory.",
@@ -95,74 +134,6 @@ export const skillReadTool: ToolSpec = {
       );
     } catch {
       return failure("skill_not_found");
-    }
-  },
-};
-
-const AssignTaskParams = z.strictObject({
-  stepId: z.string().min(1).max(120),
-  botId: z.string().min(1).max(120),
-  task: z.string().min(1).max(2000),
-  /**
-   * The orchestrator and policy gate read the plan id from the call arguments;
-   * without it a dispatch cannot be tied to the confirmed plan. The callback
-   * itself still receives only stepId/botId/task, as the plan is already in run
-   * context.
-   */
-  planId: z.string().min(1).max(120).optional(),
-});
-
-export const assignTaskTool: ToolSpec = {
-  name: "assign_task",
-  description:
-    "Assign a plan step to another bot; rejected while the plan is unconfirmed or the step is blocked.",
-  params: AssignTaskParams,
-  write: false,
-  // Dispatch is not a grant-gated category in policy; it reuses the plan-gate
-  // bucket so a tool catalog row always has a valid GrantCategory.
-  category: "file_write",
-  run: async (ctx, rawArgs) => {
-    const parsed = parseArgs(AssignTaskParams, rawArgs);
-    if (!parsed.ok) return parsed.result;
-    if (ctx.signal.aborted) return failure("aborted");
-
-    try {
-      // This is the enforcement point for "no work before the plan is confirmed".
-      // The orchestrator decides from plan state and hands back a reason; tools
-      // never guess, so a failed assignment is visible instead of silent.
-      const result = await ctx.onAssignTask({
-        stepId: parsed.value.stepId,
-        botId: parsed.value.botId,
-        task: parsed.value.task,
-      });
-      if (result.blockedReason !== undefined && result.blockedReason !== "") {
-        return failure(
-          "step_blocked",
-          {
-            stepId: parsed.value.stepId,
-            botId: parsed.value.botId,
-            blockedReason: result.blockedReason,
-          },
-          `Assignment blocked: ${result.blockedReason}`,
-        );
-      }
-      if (!result.ok) {
-        return failure(
-          "assign_failed",
-          { stepId: parsed.value.stepId, botId: parsed.value.botId },
-          "Assignment failed without a reason",
-        );
-      }
-      return success(
-        {
-          stepId: parsed.value.stepId,
-          botId: parsed.value.botId,
-          assigned: true,
-        },
-        `Assigned step ${parsed.value.stepId} to ${parsed.value.botId}`,
-      );
-    } catch {
-      return failure("assign_failed");
     }
   },
 };

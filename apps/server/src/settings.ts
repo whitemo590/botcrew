@@ -37,11 +37,14 @@ interface StoredRuntime {
   permissionProfile?: PermissionProfile;
   budgetUsd?: number;
   confirmCostUsd?: number;
+  dailyBudgetUsd?: number;
 }
 
 export interface ModelSource {
   /** Null when nothing is configured: callers must fail the run, not silently continue. */
   current(): ModelPort | null;
+  /** A port for one bot's model override, using the same provider/base/key. */
+  forModel(model: string): ModelPort | null;
   settings(): SettingsView;
   update(patch: SettingsPatch): SettingsView;
   test(): Promise<ModelTestResult>;
@@ -60,6 +63,7 @@ export function createModelSource(input: {
 }): ModelSource {
   const { db, env, runtime } = input;
   let cached: { signature: string; port: ModelPort } | null = null;
+  const modelPorts = new Map<string, ModelPort>();
   let storedProfile: PermissionProfile = input.permissionProfile;
 
   const readJson = <T>(key: string): T => {
@@ -145,6 +149,27 @@ export function createModelSource(input: {
     return cached.port;
   }
 
+  function forModel(modelName: string): ModelPort | null {
+    const trimmed = modelName.trim();
+    if (trimmed === "") return current();
+    const { config } = effective();
+    if (config === null) return null;
+    const override: ModelConfig = { ...config, model: trimmed };
+    const signature = JSON.stringify([
+      override.provider,
+      override.model,
+      override.apiBase,
+      override.apiKey,
+      override.priceInPerMTok,
+      override.priceOutPerMTok,
+    ]);
+    const existing = modelPorts.get(signature);
+    if (existing !== undefined) return existing;
+    const port = createModelPort(override);
+    modelPorts.set(signature, port);
+    return port;
+  }
+
   function settings(): SettingsView {
     return {
       model: effective().view,
@@ -152,6 +177,7 @@ export function createModelSource(input: {
         permissionProfile: storedProfile,
         budgetUsd: runtime.budgetUsd,
         confirmCostUsd: runtime.confirmCostUsd,
+        dailyBudgetUsd: runtime.dailyBudgetUsd,
       },
       workspace: input.workspace,
       isolationNote: isolationNote("whitelist"),
@@ -173,6 +199,10 @@ export function createModelSource(input: {
     if (patch.confirmCostUsd !== undefined) {
       runtime.confirmCostUsd = patch.confirmCostUsd;
       stored.confirmCostUsd = patch.confirmCostUsd;
+    }
+    if (patch.dailyBudgetUsd !== undefined) {
+      runtime.dailyBudgetUsd = patch.dailyBudgetUsd;
+      stored.dailyBudgetUsd = patch.dailyBudgetUsd;
     }
 
     // Mutating the shared knobs is deliberate: policy and plan creation read them per call.
@@ -205,6 +235,7 @@ export function createModelSource(input: {
 
     applyRuntimePatch(patch);
     cached = null;
+    modelPorts.clear();
     return settings();
   }
 
@@ -239,6 +270,7 @@ export function createModelSource(input: {
 
   return {
     current,
+    forModel,
     settings,
     update,
     test,
@@ -247,6 +279,7 @@ export function createModelSource(input: {
       if (stored.permissionProfile !== undefined) storedProfile = stored.permissionProfile;
       if (stored.budgetUsd !== undefined) runtime.budgetUsd = stored.budgetUsd;
       if (stored.confirmCostUsd !== undefined) runtime.confirmCostUsd = stored.confirmCostUsd;
+      if (stored.dailyBudgetUsd !== undefined) runtime.dailyBudgetUsd = stored.dailyBudgetUsd;
       runtime.levels = PROFILES[storedProfile] ?? runtime.levels;
     },
   };

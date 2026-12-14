@@ -13,6 +13,7 @@ export const REASON = {
   allowDomainSeen: "allow.domain_seen",
   allowLevelAlways: "allow.level_always",
   allowPlanConfirmed: "allow.plan_confirmed",
+  allowPlanSubmit: "allow.plan_submit",
   // ask
   askOutsideWorkspace: "ask.outside_workspace",
   askFirstDomainVisit: "ask.first_domain_visit",
@@ -28,6 +29,8 @@ export const REASON = {
   denyPlanNotConfirmed: "deny.plan_not_confirmed",
   denyCwdOutsideWorkspace: "deny.cwd_outside_workspace",
   denyInvalidUrl: "deny.invalid_url",
+  denyPublicDemo: "deny.public_demo",
+  denyApprovalMismatch: "deny.approval_mismatch",
 } as const;
 
 export type ReasonCode = (typeof REASON)[keyof typeof REASON];

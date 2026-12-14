@@ -33,6 +33,10 @@ export function questionFor(code: ReasonCode, category: GrantCategory): string {
       return "上游步骤还没完成";
     case REASON.denyCwdOutsideWorkspace:
       return "命令的工作目录在工作文件夹以外";
+    case REASON.denyPublicDemo:
+      return "这是公开演示实例，执行命令和外部工具已被禁用";
+    case REASON.denyApprovalMismatch:
+      return "审批时看到的事实和即将执行的不一致，已拒绝";
     default:
       return "这一步不需要你确认";
   }
@@ -55,6 +59,10 @@ export function labelFor(code: string): string {
       return "自动批准放行";
     case REASON.allowDomainSeen:
       return "本对话已访问过该网站";
+    case REASON.allowPlanSubmit:
+      return "提交计划（尚未执行）";
+    case REASON.allowPlanConfirmed:
+      return "计划已确认";
     case REASON.askOutsideWorkspace:
       return "工作区外访问";
     case REASON.askFirstDomainVisit:
@@ -79,6 +87,10 @@ export function labelFor(code: string): string {
       return "依赖未满足";
     case REASON.denyCwdOutsideWorkspace:
       return "工作目录越界";
+    case REASON.denyPublicDemo:
+      return "公开演示禁用执行";
+    case REASON.denyApprovalMismatch:
+      return "审批事实不一致";
     default:
       return code;
   }

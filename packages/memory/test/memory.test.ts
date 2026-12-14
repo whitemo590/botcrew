@@ -13,9 +13,20 @@ function item(id: string, text: string, layer: "resident" | "reference"): Memory
     source: "user_confirmed",
     confirmed: true,
     createdAt: 1,
+    updatedAt: 1,
+    expiresAt: null,
     lastUsedAt: null,
   };
 }
+
+test("expired memories are not injected", () => {
+  const expired: MemoryItem = {
+    ...item("mem_0000000000000003", "过期的偏好", "resident"),
+    expiresAt: Date.now() - 1_000,
+  };
+  const selected = selectForPrompt([expired], "写简报");
+  assert.equal(selected.block.includes("过期的偏好"), false);
+});
 
 test("standing preferences stay resident, dated facts go to reference", () => {
   assert.equal(classifyLayer("以后简报都用中文"), "resident");

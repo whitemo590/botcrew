@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { CrewMark } from "./CrewMark.tsx";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bot } from "@botcrew/protocol";
 import {
   activityLabel,
@@ -6,10 +7,20 @@ import {
   conversationKindLabel,
   runStatusLabel,
 } from "../format.ts";
-import { isRunTerminal, loadMessages, useStore } from "../store.ts";
+import {
+  abortRun,
+  isRunTerminal,
+  loadMessages,
+  openSettings,
+  toggleMobilePanel,
+  openNewJob,
+  toggleMobileSidebar,
+  useStore,
+} from "../store.ts";
 import { Composer } from "./Composer.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { MessageItem } from "./MessageItem.tsx";
+import { NotificationBell } from "./NotificationBell.tsx";
 
 const STICK_THRESHOLD_PX = 120;
 /** Distance from the top that asks for the previous page. */
@@ -26,6 +37,8 @@ export function ChatStream() {
   const runs = useStore((state) => state.runs);
   const connection = useStore((state) => state.connection);
   const bots = useStore((state) => state.bots);
+  const info = useStore((state) => state.info);
+  const boot = useStore((state) => state.boot);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
@@ -56,12 +69,16 @@ export function ChatStream() {
     return found;
   }, [conversation, bots]);
 
+  const [aborting, setAborting] = useState(false);
+
   const activeRun = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
       if (message === undefined || message.runId === null) continue;
       const view = runs[message.runId];
-      if (view !== undefined && !isRunTerminal(view.status)) return view;
+      if (view !== undefined && !isRunTerminal(view.status)) {
+        return { runId: message.runId, view };
+      }
     }
     return null;
   }, [messages, runs]);
@@ -72,6 +89,12 @@ export function ChatStream() {
     // While an older page is in flight its restore owns `scrollTop`; two writers would fight and
     // the reader would end up back at the bottom of a list they had scrolled away from.
     if (anchor.current !== null) return;
+    // A new plan needs review from the first step, before the Start button.
+    const pending = innerRef.current?.querySelector<HTMLElement>('.msg:last-child [data-pending="true"]');
+    if (pending && pending.offsetHeight > element.clientHeight - 48) {
+      pending.scrollIntoView({ block: "start" });
+      return;
+    }
     element.scrollTop = element.scrollHeight;
   }, []);
 
@@ -142,10 +165,20 @@ export function ChatStream() {
     if (element.scrollTop < OLDER_THRESHOLD_PX) requestOlder();
   }
 
+  const welcome = !messages.length && !!activeConversationId && !messagesLoading && boot !== "failed";
+  const panelOpen = useStore(state => state.mobilePanelOpen);
   return (
-    <section className="chat-column">
+    <section className={welcome ? "chat-column welcome" : "chat-column"}>
       <header className="chat-head">
         <div className="chat-title-wrap">
+          <button
+            type="button"
+            className="icon-btn mobile-nav-only"
+            aria-label="打开会话列表"
+            onClick={toggleMobileSidebar}
+          >
+            ☰
+          </button>
           <h2 className="chat-title">{conversation?.title ?? "协作会话"}</h2>
           {/* To the right of the title, next to the kind chip — and for a direct chat too: one
               face is still the fastest way to see who you are talking to. */}
@@ -165,14 +198,47 @@ export function ChatStream() {
         </div>
         <div className="chat-status">
           {activeRun !== null ? (
-            <span className="activity-pill">
-              <span className="pulse" aria-hidden="true" />
-              {activityLabel(activeRun.activity) ?? runStatusLabel(activeRun.status)}
-            </span>
+            <>
+              <span className="activity-pill">
+                <span className="pulse" aria-hidden="true" />
+                {activityLabel(activeRun.view.activity) ?? runStatusLabel(activeRun.view.status)}
+              </span>
+              <button
+                type="button"
+                className="btn btn-small btn-ghost"
+                disabled={aborting}
+                onClick={() => {
+                  setAborting(true);
+                  void abortRun(activeRun.runId).finally(() => setAborting(false));
+                }}
+              >
+                {aborting ? "停止中…" : "停止"}
+              </button>
+            </>
           ) : null}
           <span className={`badge badge-conn badge-conn-${connection}`}>
             {connectionLabel(connection)}
           </span>
+          {messages.some(message => message.content.kind === "plan_card") && (
+            <button className="btn btn-small btn-ghost jump-plan" title="定位最近的执行计划"
+              onClick={() => {
+                const cards = innerRef.current?.querySelectorAll<HTMLElement>("[data-plan-id]");
+                const latest = cards?.item(cards.length - 1);
+                if (!latest) return;
+                stickToBottom.current = false;
+                latest.scrollIntoView({ block: "start" });
+                latest.focus({ preventScroll: true });
+              }}>计划</button>
+          )}
+          <NotificationBell />
+          <button
+            type="button"
+            className="btn btn-small btn-ghost mobile-panel-only"
+            aria-expanded={panelOpen} aria-label={panelOpen ? "收起右侧面板" : "打开右侧面板"}
+            onClick={toggleMobilePanel}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg> 面板
+          </button>
         </div>
       </header>
 
@@ -186,18 +252,52 @@ export function ChatStream() {
 
           {messages.length === 0 ? (
             <div className="chat-empty">
-              <p className="chat-empty-title">
-                {activeConversationId === null
-                  ? "还没有可用的会话"
-                  : messagesLoading
-                    ? "正在加载消息…"
-                    : "开始一次协作"}
-              </p>
-              {activeConversationId !== null && !messagesLoading ? (
-                <p className="chat-empty-hint">
-                  说清你想要的结果，协调者会拆成计划，再分配给其他 Bot 执行。
-                </p>
-              ) : null}
+              {boot === "failed" ? (
+                <>
+                  <p className="chat-empty-title">连不上服务端</p>
+                  <p className="chat-empty-hint">
+                    确认服务端已启动（默认 8787），然后重试。
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => window.location.reload()}
+                  >
+                    重新连接
+                  </button>
+                </>
+              ) : (
+                <>
+                  {welcome && <CrewMark />}
+                  <p className="chat-empty-title">
+                    {activeConversationId === null
+                      ? "还没有可用的会话"
+                      : messagesLoading
+                        ? "正在加载消息…"
+                        : "今天想交给我什么？"}
+                  </p>
+                  {activeConversationId !== null && !messagesLoading ? (
+                    info !== null && !info.model.configured ? (
+                      <>
+                        <p className="chat-empty-hint">
+                          连接模型后，就可以把任务交给 BotCrew。
+                        </p>
+                        <button
+                          type="button"
+                          className="connect-model"
+                          onClick={openSettings}
+                        >
+                          配置模型
+                        </button>
+                      </>
+                    ) : (
+                      <p className="chat-empty-hint">
+                        描述你想要的结果，我会拆解步骤，安排团队执行。
+                      </p>
+                    )
+                  ) : null}
+                </>
+              )}
             </div>
           ) : null}
         </div>
@@ -213,6 +313,10 @@ export function ChatStream() {
       ) : null}
 
       <Composer />
+      {welcome && <nav className="launch" aria-label="快速开始">
+        <button onClick={openNewJob}><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 9h8m-8 5h5"/></svg>从模板新建任务</button>
+        <a href="#today"><svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 1 1 0 6M4 4v5h5m3-2v5l3 2"/></svg>每周跟进</a>
+      </nav>}
     </section>
   );
 }

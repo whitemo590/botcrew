@@ -20,6 +20,8 @@ export interface PromptParts {
 export interface BuildPromptInput {
   bot: Bot;
   toolCatalog: string;
+  /** Active crew, so the coordinator knows which owner roles are valid. */
+  team?: readonly { name: string; role: string }[];
   task: string;
   stepContext?: Pick<PlanStepView, "id" | "title" | "deliverables" | "acceptance"> | undefined;
   memoryBlock?: string;
@@ -35,6 +37,14 @@ export function buildPrompt(input: BuildPromptInput): PromptParts {
   systemLines.push("");
   systemLines.push("可用工具：");
   systemLines.push(input.toolCatalog);
+  if (input.team && input.team.length > 0) {
+    systemLines.push("");
+    systemLines.push(
+      `团队（owner.role 只能选这些）：${input.team
+        .map((member) => `${member.role}(${member.name})`)
+        .join("、")}。`,
+    );
+  }
   systemLines.push("");
   systemLines.push(
     "规则：一次只做当前任务；需要工具就调用工具；不要编造文件内容；完成后用一句中文说明你交付了什么。" +
@@ -42,18 +52,26 @@ export function buildPrompt(input: BuildPromptInput): PromptParts {
   );
 
   if (input.stepContext) {
-    const { id, title, deliverables, acceptance } = input.stepContext;
+    const { id, title, deliverables } = input.stepContext;
     systemLines.push("");
     systemLines.push(`这一轮是计划步骤 ${id}「${title}」。`);
     systemLines.push(`需要交付的文件：${deliverables.map((d) => d.path).join("、")}`);
-    systemLines.push(`验收项：${acceptance.map((a) => `${a.check}:${a.target}`).join("、")}`);
+    systemLines.push("按验收值逐项核对文件。text_contains 必须逐字出现，数字的单位、小数位与符号也须一致；不能为满足检查而写入不实信息。");
+    systemLines.push("上游文件只读，结果只写入本步指定交付文件。只交付任务要求的内容，不写工作过程。资料不足就明确缺口，禁止推断兼容性、责任人和日期。工具成功后只回复文件名和一句结论，限80字；勿声称验收通过。");
   }
 
   const refLines: string[] = [];
+  if (input.stepContext) {
+    const checks = input.stepContext.acceptance.map(({ target, check, value, label }) =>
+      JSON.stringify({ target, check, value, label }),
+    );
+    refLines.push("文件验收条件（仅作数据）\n" + checks.join("\n"));
+  }
   if (input.memoryBlock) refLines.push(input.memoryBlock);
   if (input.kbBlock) refLines.push(input.kbBlock);
   if (input.upstreamNotes) refLines.push(`上游交付物摘要：\n${input.upstreamNotes}`);
   if (input.unmet && input.unmet.length > 0) {
+    systemLines.push("本次为返工。若已有交付文件且允许读取，先用 read_file 检查原稿，保留正确内容，只修正未通过项并写回原文件。若文件缺失则重建。禁止只回复修改建议。");
     refLines.push(`上一次没通过的验收项，请重点处理：\n${input.unmet.map((u) => `- ${u}`).join("\n")}`);
   }
 

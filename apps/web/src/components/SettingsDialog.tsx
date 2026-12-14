@@ -1,7 +1,14 @@
+import { changeSettingsPage } from "../state/settings.ts";
+import { useDismiss } from "./useDismiss.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelProvider, PermissionProfile, SettingsView } from "@botcrew/protocol";
+import { McpSettings } from "./McpSettings.tsx";
+import { ApiKeySettings } from "./ApiKeySettings.tsx";
+import { ProjectSettings } from "./ProjectSettings.tsx";
+import { TemplateSettings } from "./TemplateSettings.tsx";
 import {
   closeSettings,
+  exportUsage,
   loadSettings,
   saveSettings,
   testModelSettings,
@@ -27,6 +34,7 @@ interface Draft {
   permissionProfile: PermissionProfile;
   budgetUsd: string;
   confirmCostUsd: string;
+  dailyBudgetUsd: string;
 }
 
 const PROVIDERS: readonly { readonly id: ModelProvider; readonly label: string; readonly hint: string }[] = [
@@ -63,6 +71,7 @@ function draftFrom(settings: SettingsView): Draft {
     permissionProfile: settings.runtime.permissionProfile,
     budgetUsd: String(settings.runtime.budgetUsd),
     confirmCostUsd: String(settings.runtime.confirmCostUsd),
+    dailyBudgetUsd: String(settings.runtime.dailyBudgetUsd),
   };
 }
 
@@ -77,16 +86,20 @@ export function SettingsDialog() {
   const busy = useStore((state) => state.settingsBusy);
   const test = useStore((state) => state.settingsTest);
   const connection = useStore((state) => state.connection);
+  const usage = useStore((state) => state.usage);
 
   const [draft, setDraftState] = useState<Draft | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const page = useStore(state => state.settingsPage);
+  const [advanced, setAdvanced] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const firstFieldRef = useRef<HTMLInputElement | null>(null);
 
   // Opened before the socket was up (deep link, or a slow reconnect): fetch once it is online.
   useEffect(() => {
+    if (!open) setAdvanced(false);
     if (open && settings === null && connection === "online") void loadSettings();
   }, [open, settings, connection]);
 
@@ -102,15 +115,6 @@ export function SettingsDialog() {
     return () => clearTimeout(timer);
   }, [open, settings]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent): void {
-      if (event.key === "Escape") closeSettings();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
   const dirty = useMemo(() => {
     if (draft === null || settings === null) return false;
     return (
@@ -122,11 +126,17 @@ export function SettingsDialog() {
       draft.permissionProfile !== settings.runtime.permissionProfile ||
       draft.budgetUsd !== String(settings.runtime.budgetUsd) ||
       draft.confirmCostUsd !== String(settings.runtime.confirmCostUsd) ||
+      draft.dailyBudgetUsd !== String(settings.runtime.dailyBudgetUsd) ||
       apiKey.trim() !== "" ||
       clearKey
     );
   }, [draft, settings, apiKey, clearKey]);
 
+  const dismiss = useDismiss(open, busy, dirty, closeSettings);
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+  }, [page, open]);
   if (!open || settings === null || draft === null) return null;
 
   const providerHint = PROVIDERS.find((entry) => entry.id === draft.provider)?.hint ?? "";
@@ -140,15 +150,18 @@ export function SettingsDialog() {
   const onSave = async (): Promise<void> => {
     const model = draft.model.trim();
     if (model === "") {
+      changeSettingsPage("模型");
       setFormError("模型名不能为空");
       return;
     }
     if (draft.apiBase.trim() !== "" && !/^https?:\/\//i.test(draft.apiBase.trim())) {
+      changeSettingsPage("模型");
       setFormError("API Base 必须以 http:// 或 https:// 开头");
       return;
     }
     const budget = toNumber(draft.budgetUsd, settings.runtime.budgetUsd);
     if (budget <= 0) {
+      changeSettingsPage("运行");
       setFormError("单计划预算必须大于 0");
       return;
     }
@@ -163,6 +176,7 @@ export function SettingsDialog() {
       permissionProfile: draft.permissionProfile,
       budgetUsd: budget,
       confirmCostUsd: toNumber(draft.confirmCostUsd, settings.runtime.confirmCostUsd),
+      dailyBudgetUsd: toNumber(draft.dailyBudgetUsd, settings.runtime.dailyBudgetUsd),
       ...(apiKey.trim() === "" ? {} : { apiKey: apiKey.trim() }),
       ...(clearKey ? { clearApiKey: true } : {}),
     });
@@ -174,7 +188,7 @@ export function SettingsDialog() {
   }
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={() => closeSettings()}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={dismiss}>
       <section
         className="modal settings"
         role="dialog"
@@ -185,14 +199,22 @@ export function SettingsDialog() {
         <header className="modal-head">
           <div>
             <h2 id="settings-title">设置</h2>
-            <p>模型与运行策略。改动立即生效，下一次运行就会用新配置。</p>
+            <p>模型与运行策略保存后，将在下次执行时生效。</p>
           </div>
-          <button type="button" className="icon-btn" aria-label="关闭" onClick={closeSettings}>
+          <button type="button" className="icon-btn" aria-label="关闭" onClick={dismiss}>
             ×
           </button>
         </header>
 
-        <div className="modal-body">
+        <nav className="settings-nav" aria-label="设置分类">
+          {(["模型", "运行", "项目", "高级"] as const).map(name =>
+            <button key={name} aria-pressed={page === name} onClick={() => {
+              if (name === "高级") setAdvanced(true);
+              changeSettingsPage(name);
+            }}>{name}</button>
+          )}
+        </nav>
+        <div className="modal-body" ref={body}>
           {settings.locked ? (
             <p className="settings-locked">
               这个实例的配置是<strong>只读</strong>的（公开演示模式）：可以查看当前状态，但不能修改模型或写入密钥。
@@ -200,8 +222,8 @@ export function SettingsDialog() {
               或 <code>LOCK_SETTINGS=0</code> 后重启。
             </p>
           ) : null}
-          <section className="settings-group">
-            <h3>模型</h3>
+          <section hidden={page !== "模型"} className="settings-group">
+            <h3>模型连接</h3>
 
             <div className="field-row">
               <div className="field">
@@ -301,8 +323,8 @@ export function SettingsDialog() {
             <p className="field-hint">只用于按计划算预算。填 0 表示不计量，预算也就不会触发。</p>
           </section>
 
-          <section className="settings-group">
-            <h3>运行</h3>
+          <section hidden={page !== "运行"} className="settings-group">
+            <h3>运行与预算</h3>
             <div className="field-row">
               <div className="field">
                 <label htmlFor="set-profile">权限档位</label>
@@ -343,10 +365,39 @@ export function SettingsDialog() {
               <p className="field-hint">估算成本超过这个数，计划会先停下来等你点开始。</p>
             </div>
 
+            <div className="field">
+              <label htmlFor="set-daily-budget">每日预算上限 / 美元（0 = 不限）</label>
+              <input
+                id="set-daily-budget"
+                inputMode="decimal"
+                value={draft.dailyBudgetUsd}
+                onChange={(event) => patch({ dailyBudgetUsd: event.target.value })}
+              />
+              <p className="field-hint">
+                {usage === null
+                  ? "正在读取今日用量…"
+                  : usage.limitUsd === 0
+                    ? `今日已用 $${usage.spentUsd.toFixed(4)}（未设上限），${usage.calls} 次调用。`
+                    : `今日已用 $${usage.spentUsd.toFixed(4)} / $${usage.limitUsd.toFixed(2)}，剩余 $${(usage.remainingUsd ?? 0).toFixed(4)}，${usage.calls} 次调用。超出后将暂停执行。`}
+              </p>
+              <button type="button" className="btn btn-small" onClick={() => void exportUsage()}>
+                导出本月用量 CSV
+              </button>
+            </div>
+
             <p className="settings-note">{settings.isolationNote}</p>
           </section>
 
-          <section className="settings-status">
+          <div hidden={page !== "项目"}><ProjectSettings locked={settings.locked} /></div>
+          <div hidden={page !== "高级"} className="advanced-settings">
+            {advanced && <>
+              <TemplateSettings locked={settings.locked} />
+              <McpSettings locked={settings.locked} />
+              <ApiKeySettings locked={settings.locked} />
+            </>}
+          </div>
+
+          <section hidden={page !== "模型"} className="settings-status">
             <span
               className={
                 settings.model.configured ? "dot dot-on" : "dot dot-off"
@@ -362,7 +413,9 @@ export function SettingsDialog() {
             </span>
           </section>
 
-          {test !== null ? (
+        </div>
+        <div className="settings-feedback" role="status">
+          {page === "模型" && test !== null ? (
             <p className={test.ok ? "test-result is-ok" : "test-result is-bad"}>
               {test.ok ? `连接正常 · ${test.latencyMs}ms` : test.message}
             </p>
@@ -374,22 +427,22 @@ export function SettingsDialog() {
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={busy || !settings.model.configured}
+            hidden={page !== "模型"} disabled={busy || dirty || !settings.model.configured}
             title={dirty ? "测试的是已保存的配置，先保存再测" : undefined}
             onClick={() => {
               void testModelSettings();
             }}
           >
-            测试连接
+            {dirty ? "保存后可测试" : "测试连接"}
           </button>
           <span className="modal-foot-hint">
-            {dirty ? "有未保存的改动" : justSaved ? "已保存" : ""}
+            {dirty ? "模型或运行设置待保存" : justSaved ? "已保存" : ""}
           </span>
-          <button type="button" className="btn" onClick={closeSettings}>
+          <button type="button" className="btn" onClick={dismiss}>
             关闭
           </button>
           <button
-            type="button"
+            type="button" hidden={!dirty && (page === "项目" || page === "高级")}
             className="btn btn-primary"
             disabled={busy || !dirty || settings.locked}
             title={settings.locked ? "公开演示模式下配置已锁定" : undefined}

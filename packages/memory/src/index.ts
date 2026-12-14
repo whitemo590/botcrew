@@ -50,7 +50,10 @@ export interface PromptMemory {
  * items only when the query overlaps their text.
  */
 export function selectForPrompt(items: MemoryItem[], query: string): PromptMemory {
-  const confirmed = items.filter((i) => i.confirmed);
+  const now = Date.now();
+  const confirmed = items.filter(
+    (i) => i.confirmed && (i.expiresAt === null || i.expiresAt > now),
+  );
   const resident: string[] = [];
   const usedIds: string[] = [];
   let chars = 0;

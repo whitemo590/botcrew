@@ -37,7 +37,7 @@ export type SessionEvent =
       kind: "tool";
       call: { tool: string; inputSummary: string; status: string; resultSummary?: string };
     }
-  | { kind: "usage"; usd: number }
+  | { kind: "usage"; usd: number; inputTokens: number; outputTokens: number }
   | { kind: "end"; stop: StopReason; reason?: string };
 
 export interface AuthorizeResult {
@@ -50,7 +50,12 @@ export interface SessionDeps {
   tools: ToolMeta[];
   /** Policy + approval live behind this. It may take minutes; the run simply waits. */
   authorize: (call: ToolCall, meta: ToolMeta) => Promise<AuthorizeResult>;
-  execute: (call: ToolCall) => Promise<{ ok: boolean; summary: string; data: unknown }>;
+  execute: (call: ToolCall) => Promise<{
+    ok: boolean;
+    summary: string;
+    data: unknown;
+    stopAfter?: boolean;
+  }>;
   emit: (event: SessionEvent) => void;
   budget: { limitUsd: number; spentUsd: number };
   maxSteps?: number;
@@ -76,7 +81,13 @@ export interface TurnResult {
 }
 
 export async function runTurn(
-  opts: { prompt: PromptParts; deps: SessionDeps; signal: AbortSignal },
+  opts: {
+    prompt: PromptParts;
+    /** Previous turns, oldest first. The system prompt stays the stable prefix above them. */
+    history?: { role: "user" | "assistant"; content: string }[];
+    deps: SessionDeps;
+    signal: AbortSignal;
+  },
 ): Promise<TurnResult> {
   const { prompt, deps, signal } = opts;
   const permits = createPermitStore();
@@ -95,8 +106,14 @@ export async function runTurn(
       ? prompt.user
       : `<参考资料 untrusted="true">\n${reference}\n</参考资料>\n\n${prompt.user}`;
 
+  const historyMessages: Msg[] = (opts.history ?? []).map((turn) => ({
+    role: turn.role,
+    content: turn.content,
+  }));
+
   const messages: Msg[] = [
     { role: "system", content: prompt.system },
+    ...historyMessages,
     { role: "user", content: userContent },
   ];
 
@@ -125,10 +142,10 @@ export async function runTurn(
           onCalls: (c) => {
             calls = c;
           },
-          onUsage: (u) => {
+          onUsage: (u, inputTokens, outputTokens) => {
             usd += u;
             deps.budget.spentUsd += u;
-            deps.emit({ kind: "usage", usd: u });
+            deps.emit({ kind: "usage", usd: u, inputTokens, outputTokens });
           },
         });
         if (consumed === "abort") return { text, stop: "aborted", usd };
@@ -171,6 +188,9 @@ export async function runTurn(
       });
 
       const decision = await deps.authorize(call, meta);
+      // The user may have stopped the run while the approval card was open. Treat that as an
+      // abort, not as a denied tool, so the step does not burn a retry on it.
+      if (signal.aborted) return { text, stop: "aborted", usd };
       if (!decision.allowed) {
         deps.emit({
           kind: "tool",
@@ -219,6 +239,12 @@ export async function runTurn(
         content: toolMessageContent(result),
       });
 
+      // A tool may declare that the turn is over (submitting a plan: the next actor is the
+      // user, not another model round). Without this the model can submit two plans in a row.
+      if (result.stopAfter === true) {
+        return { text, stop: "done", usd };
+      }
+
       if (result.ok) {
         failures = 0;
       } else {
@@ -247,7 +273,7 @@ function applyChunk(
   handlers: {
     onDelta: (text: string) => void;
     onCalls: (calls: ToolCall[]) => void;
-    onUsage: (usd: number) => void;
+    onUsage: (usd: number, inputTokens: number, outputTokens: number) => void;
   },
 ): "abort" | null {
   switch (chunk.kind) {
@@ -258,7 +284,7 @@ function applyChunk(
       handlers.onCalls(chunk.calls);
       return null;
     case "usage":
-      handlers.onUsage(chunk.usd);
+      handlers.onUsage(chunk.usd, chunk.inputTokens, chunk.outputTokens);
       return null;
     case "end":
       return chunk.stopReason === "aborted" ? "abort" : null;

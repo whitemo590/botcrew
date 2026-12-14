@@ -1,0 +1,28 @@
+{
+  "name": "@botcrew/sdk",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Typed HTTP client for BotCrew jobs, templates, usage, skills, MCP and API keys.",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "sideEffects": false,
+  "botcrew": {
+    "layer": "L1"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --format=esm --platform=neutral --outfile=dist/index.js",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

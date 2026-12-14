@@ -1,9 +1,15 @@
+import { CrewMark } from "./CrewMark.tsx";
 import { useEffect, useState } from "react";
-import { connectionLabel, relativeTime, roleLabel } from "../format.ts";
+import { connectionLabel, jobStatusLabel, relativeTime, roleLabel } from "../format.ts";
 import {
+  openBotEditor,
   openNewChat,
+  openNewJob,
+  openReceipt,
   openSettings,
+  showSettingsPage,
   selectConversation,
+  setActiveProject,
   useStore,
 } from "../store.ts";
 import { BotAvatar } from "./BotAvatar.tsx";
@@ -20,8 +26,13 @@ export function Sidebar() {
   const previews = useStore((state) => state.previews);
   const messages = useStore((state) => state.messages);
   const messagesLoading = useStore((state) => state.messagesLoading);
+  const jobs = useStore((state) => state.jobs);
+  const projects = useStore((state) => state.projects);
+  const activeProjectId = useStore((state) => state.activeProjectId);
+  const mobileOpen = useStore((state) => state.mobileSidebarOpen);
 
   // Nothing in the store changes while a user reads, so relative times need their own tick.
+  const [showTeam, setShowTeam] = useState(false);
   const [, setClockTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => {
@@ -31,29 +42,110 @@ export function Sidebar() {
   }, []);
 
   const configured = info?.model.configured === true;
+  const jobConversationIds = new Set(jobs.map((job) => job.conversationId));
+  const visibleConversations = conversations.filter(
+    (conversation) => !jobConversationIds.has(conversation.id),
+  );
+  const filteredJobs =
+    activeProjectId === null
+      ? jobs
+      : jobs.filter((job) => job.projectId === activeProjectId);
+  const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar${mobileOpen ? " is-mobile-open" : ""}`}>
       <header className="brand">
-        <h1>BotCrew</h1>
-        <p>多 Bot 协作演示</p>
+        <h1><CrewMark />BotCrew</h1>
+        <button className="start-chat" aria-label="新建会话" onClick={openNewChat}><span aria-hidden="true">＋</span> 新对话</button>
+        <a href="#today"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 2v6m10-6v6M3 11h18m-14 5h4"/></svg>今天与每周跟进</a>
       </header>
 
       <section className="sidebar-section">
         <div className="sidebar-section-head">
-          <h2>会话</h2>
+          <h2>任务</h2>
           <button
             type="button"
             className="icon-btn"
-            aria-label="新建会话"
-            title="新建会话"
-            onClick={openNewChat}
+            aria-label="新建任务"
+            title="新建任务"
+            onClick={openNewJob}
           >
             +
           </button>
         </div>
+        <div className="project-filter">
+          <select
+            aria-label="按项目筛选"
+            value={activeProjectId ?? ""}
+            onChange={(event) => setActiveProject(event.target.value === "" ? null : event.target.value)}
+          >
+            <option value="">全部项目</option>
+            {projects
+              .filter((project) => !project.archived)
+              .map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+          </select>
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => showSettingsPage("项目")}
+          >
+            管理
+          </button>
+        </div>
+        {activeProject !== null ? (
+          <p className="project-hint">
+            {activeProject.instructions === "" ? "这个项目还没有指令。" : activeProject.instructions.slice(0, 80)}
+          </p>
+        ) : null}
+        <ul className="job-list">
+          {filteredJobs.map((job) => (
+            <li key={job.id} className="job-item">
+              <button
+                type="button"
+                className={
+                  job.conversationId === activeConversationId ? "job-row is-active" : "job-row"
+                }
+                onClick={() => {
+                  void selectConversation(job.conversationId);
+                }}
+              >
+                <span className="job-title">{job.title}</span>
+                <span className="job-meta">
+                  <span className={`job-status job-status-${job.status}`}>
+                    {job.acceptedAt ? "已采纳" : jobStatusLabel(job.status)}
+                  </span>
+                  <span className="job-time">{relativeTime(job.createdAt)}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="job-receipt"
+                title="查看交付凭证"
+                aria-label={`查看 ${job.title} 的交付凭证`}
+                onClick={() => {
+                  void openReceipt(job.id);
+                }}
+              >
+                凭证
+              </button>
+            </li>
+          ))}
+          {filteredJobs.length === 0 ? (
+            <li className="empty-hint">{activeProject ? "这个项目还没有任务。" : "还没有任务。点 + 选择模板。"}</li>
+          ) : null}
+        </ul>
+      </section>
+
+      <section className="sidebar-section">
+        <div className="sidebar-section-head">
+          <h2>最近对话</h2>
+        </div>
         <ul className="conversation-list">
-          {conversations.map((conversation) => {
+          {visibleConversations.map((conversation) => {
             const active = conversation.id === activeConversationId;
             const preview = previews[conversation.id];
             // Only the open conversation is actually known: filling in the others would mean a
@@ -99,23 +191,45 @@ export function Sidebar() {
               </li>
             );
           })}
-          {conversations.length === 0 ? <li className="empty-hint">还没有会话</li> : null}
+          {visibleConversations.length === 0 ? <li className="empty-hint">还没有普通对话</li> : null}
         </ul>
       </section>
 
       <section className="sidebar-section">
-        <h2>Bot</h2>
-        <ul className="bot-list">
+        <div className="sidebar-section-head">
+          <button className="team-toggle" aria-expanded={showTeam} aria-controls="crew-list" onClick={() => setShowTeam(!showTeam)}>
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m7 5 5 5-5 5"/></svg>
+            我的团队 · {bots.length}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="新建 Bot"
+            title="新建 Bot"
+            onClick={() => openBotEditor(null)}
+          >
+            +
+          </button>
+        </div>
+        <ul id="crew-list" className="bot-list" hidden={!showTeam}>
           {bots.map((bot) => (
-            <li key={bot.id} className="bot-row">
-              <BotAvatar role={bot.role} name={bot.name} size="md" />
-              <span className="bot-main">
-                <span className="bot-name">{bot.name}</span>
-                <span className="bot-model">{bot.model.length > 0 ? bot.model : "默认模型"}</span>
-              </span>
-              <span className={`badge badge-role badge-role-${bot.role}`}>
-                {roleLabel(bot.role)}
-              </span>
+            <li key={bot.id} className={`bot-row${bot.archived ? " is-archived" : ""}`}>
+              <button
+                type="button"
+                className="bot-row-button"
+                title="编辑这个 Bot"
+                onClick={() => openBotEditor(bot.id)}
+              >
+                <BotAvatar role={bot.role} name={bot.name} size="md" />
+                <span className="bot-main">
+                  <span className="bot-name">{bot.name}</span>
+                  <span className="bot-model">{bot.model.length > 0 ? bot.model : "默认模型"}</span>
+                </span>
+                <span className={`badge badge-role badge-role-${bot.role}`}>
+                  {roleLabel(bot.role)}
+                </span>
+                {bot.archived ? <span className="badge badge-revoked">已归档</span> : null}
+              </button>
             </li>
           ))}
           {bots.length === 0 ? <li className="empty-hint">正在加载 Bot…</li> : null}

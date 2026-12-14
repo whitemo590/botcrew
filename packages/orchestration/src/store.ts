@@ -15,6 +15,8 @@ export interface StepFact {
   botId: string;
   task: string;
   attempt: number;
+  /** Manual retry generation; 0 for the original dispatch. */
+  retrySeq: number;
   unmet: string[];
 }
 
@@ -53,6 +55,8 @@ export interface StepOutcome {
   ok: boolean;
   text: string;
   stop: string;
+  /** The provider/tool message behind a failed stop; used for the handoff sentence. */
+  reason?: string;
 }
 
 export type DispatchFn = (fact: StepFact) => Promise<{

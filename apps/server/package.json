@@ -8,6 +8,7 @@
     ".": "./src/main.ts"
   },
   "dependencies": {
+    "@botcrew/memory": "*",
     "@botcrew/orchestration": "*",
     "@botcrew/policy": "*",
     "@botcrew/protocol": "*",

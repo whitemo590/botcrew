@@ -1,16 +1,36 @@
 import { z } from "zod";
 import { AuditPageSchema } from "./audit.ts";
+import { ArtifactReadSchema, ArtifactSchema } from "./artifact.ts";
 import {
   ApprovalSchema,
+  BotRole,
   BotSchema,
   ConversationSchema,
+  GrantCategory,
   GrantSchema,
   McpServerSchema,
+  McpToolInfoSchema,
   MemoryItemSchema,
+  MemoryLayer,
+  MemoryScope,
   MessageSchema,
 } from "./domain.ts";
 import { IdSchema } from "./ids.ts";
+import { NotificationSchema } from "./notification.ts";
 import { PlanPatchSchema, PlanSchema } from "./plan.ts";
+import { ProjectSchema } from "./project.ts";
+import {
+  JobCreateResultSchema,
+  JobReceiptSchema,
+  JobSchema,
+  JobViewSchema,
+  TemplateExportSchema,
+  TemplateSchema,
+} from "./job.ts";
+import { ScheduleInputSchema, ScheduleSchema } from "./schedule.ts";
+import { SkillContentSchema, SkillInfoSchema } from "./skill.ts";
+import { UsageExportSchema, UsageSummarySchema } from "./usage.ts";
+import { ApiKeyCreatedSchema, ApiKeySchema } from "./apiKey.ts";
 import {
   ModelTestResultSchema,
   SettingsPatchSchema,
@@ -47,6 +67,29 @@ export const Methods = {
   "bots.list": {
     params: NoParams,
     result: z.array(BotSchema),
+  },
+  "bots.create": {
+    params: z.strictObject({
+      name: z.string().min(1).max(40),
+      role: BotRole,
+      model: z.string().max(120).optional(),
+      norms: z.string().max(2000).optional(),
+    }),
+    result: BotSchema,
+  },
+  "bots.update": {
+    params: z.strictObject({
+      botId: IdSchema,
+      name: z.string().min(1).max(40).optional(),
+      role: BotRole.optional(),
+      model: z.string().max(120).optional(),
+      norms: z.string().max(2000).optional(),
+    }),
+    result: BotSchema,
+  },
+  "bots.archive": {
+    params: z.strictObject({ botId: IdSchema, archived: z.boolean() }),
+    result: BotSchema,
   },
   "conversations.list": {
     params: NoParams,
@@ -128,17 +171,22 @@ export const Methods = {
     params: z.strictObject({ conversationId: IdSchema }),
     result: PlanSchema.nullable(),
   },
+  "plans.get": {
+    params: z.strictObject({ planId: IdSchema }),
+    result: PlanSchema.nullable(),
+  },
   "plans.resolve": {
     params: z.strictObject({
       planId: IdSchema,
       action: z.enum(["start", "start_relaxed", "modify"]),
       patch: PlanPatchSchema.optional(),
+      autoApproveScopes: z.array(GrantCategory).max(5).optional(),
     }),
     result: PlanSchema,
   },
   "steps.retry": {
     params: z.strictObject({ planId: IdSchema, stepId: z.string() }),
-    result: z.strictObject({ runId: IdSchema }),
+    result: PlanSchema,
   },
   "steps.takeOver": {
     params: z.strictObject({
@@ -150,10 +198,29 @@ export const Methods = {
   },
   "memory.list": {
     params: z.strictObject({
-      scope: z.enum(["bot", "group"]),
+      scope: MemoryScope,
       ownerId: IdSchema,
     }),
     result: z.array(MemoryItemSchema),
+  },
+  "memory.add": {
+    params: z.strictObject({
+      scope: MemoryScope,
+      ownerId: IdSchema,
+      text: z.string().min(1).max(600),
+      layer: MemoryLayer.optional(),
+      expiresAt: z.number().int().positive().nullable().optional(),
+    }),
+    result: MemoryItemSchema,
+  },
+  "memory.update": {
+    params: z.strictObject({
+      id: IdSchema,
+      text: z.string().min(1).max(600).optional(),
+      layer: MemoryLayer.optional(),
+      expiresAt: z.number().int().positive().nullable().optional(),
+    }),
+    result: MemoryItemSchema,
   },
   "memory.resolve": {
     params: z.strictObject({
@@ -175,9 +242,192 @@ export const Methods = {
     }),
     result: AuditPageSchema,
   },
+  "templates.list": {
+    params: NoParams,
+    result: z.array(TemplateSchema),
+  },
+  "templates.import": {
+    params: z.strictObject({
+      name: z.string().min(1).max(40),
+      description: z.string().min(1).max(200),
+      topicLabel: z.string().min(1).max(40),
+      defaultTitle: z.string().min(1).max(80),
+      budgetUsd: z.number().positive().max(100),
+      steps: z.array(z.unknown()).min(1).max(12),
+    }),
+    result: TemplateSchema,
+    timeoutMs: 30_000,
+  },
+  "templates.export": {
+    params: z.strictObject({ templateId: z.string().min(1).max(40) }),
+    result: TemplateExportSchema,
+  },
+  "templates.delete": {
+    params: z.strictObject({ templateId: z.string().min(1).max(40) }),
+    result: z.strictObject({ removed: z.boolean() }),
+  },
+  "projects.list": {
+    params: NoParams,
+    result: z.array(ProjectSchema),
+  },
+  "projects.create": {
+    params: z.strictObject({
+      name: z.string().min(1).max(40),
+      description: z.string().max(200).default(""),
+      instructions: z.string().max(2000).default(""),
+    }),
+    result: ProjectSchema,
+  },
+  "projects.update": {
+    params: z.strictObject({
+      projectId: IdSchema,
+      name: z.string().min(1).max(40).optional(),
+      description: z.string().max(200).optional(),
+      instructions: z.string().max(2000).optional(),
+      archived: z.boolean().optional(),
+    }),
+    result: ProjectSchema,
+  },
+
+  "notifications.list": {
+    params: z.strictObject({
+      limit: z.number().int().min(1).max(200).default(50),
+      unreadOnly: z.boolean().default(false),
+    }),
+    result: z.array(NotificationSchema),
+  },
+  "notifications.markRead": {
+    params: z.strictObject({ id: IdSchema }),
+    result: NotificationSchema,
+  },
+  "notifications.markAllRead": {
+    params: NoParams,
+    result: z.strictObject({ updated: z.number().int().nonnegative() }),
+  },
+
+  "jobs.list": {
+    params: z.strictObject({
+      limit: z.number().int().min(1).max(200).default(50),
+      offset: z.number().int().min(0).default(0),
+      projectId: IdSchema.optional(),
+    }),
+    result: z.array(JobSchema),
+  },
+  "jobs.get": {
+    params: z.strictObject({ jobId: IdSchema }),
+    result: JobViewSchema.nullable(),
+  },
+  "jobs.create": {
+    params: z.strictObject({
+      templateId: z.string().min(1).max(40),
+      title: z.string().min(1).max(80).optional(),
+      topic: z.string().min(1).max(200),
+      projectId: IdSchema.optional(),
+    }),
+    result: JobCreateResultSchema,
+    timeoutMs: 60_000,
+  },
+  "jobs.accept": {
+    params: z.strictObject({ jobId: IdSchema }),
+    result: JobSchema,
+  },
+  "jobs.receipt": {
+    params: z.strictObject({ jobId: IdSchema }),
+    result: JobReceiptSchema,
+    timeoutMs: 30_000,
+  },
+  "jobs.share": {
+    params: z.strictObject({ jobId: IdSchema }),
+    result: z.strictObject({ path: z.string().min(1) }),
+  },
+  "schedules.list": {
+    params: NoParams,
+    result: z.array(ScheduleSchema),
+  },
+  "schedules.create": {
+    params: ScheduleInputSchema,
+    result: ScheduleSchema,
+  },
+  "schedules.setEnabled": {
+    params: z.strictObject({ scheduleId: IdSchema, enabled: z.boolean() }),
+    result: ScheduleSchema,
+  },
+  "schedules.delete": {
+    params: z.strictObject({ scheduleId: IdSchema }),
+    result: z.strictObject({ removed: z.boolean() }),
+  },
+  "schedules.runNow": {
+    params: z.strictObject({ scheduleId: IdSchema }),
+    result: JobCreateResultSchema,
+    timeoutMs: 60_000,
+  },
+  "usage.summary": {
+    params: NoParams,
+    result: UsageSummarySchema,
+  },
+  "usage.export": {
+    params: z.strictObject({
+      since: z.number().int().nonnegative().optional(),
+      until: z.number().int().nonnegative().optional(),
+    }),
+    result: UsageExportSchema,
+  },
+  "skills.list": {
+    params: NoParams,
+    result: z.array(SkillInfoSchema),
+  },
+  "skills.read": {
+    params: z.strictObject({ name: z.string().regex(/^[a-z0-9-]{1,40}$/) }),
+    result: SkillContentSchema,
+  },
+  "apiKeys.list": {
+    params: NoParams,
+    result: z.array(ApiKeySchema),
+  },
+  "apiKeys.create": {
+    params: z.strictObject({
+      name: z.string().min(1).max(40),
+      dailyBudgetUsd: z.number().min(0).max(1000).default(0),
+    }),
+    result: ApiKeyCreatedSchema,
+  },
+  "apiKeys.revoke": {
+    params: z.strictObject({ keyId: IdSchema }),
+    result: z.strictObject({ revoked: z.boolean() }),
+  },
+  "artifacts.list": {
+    params: z.strictObject({
+      conversationId: IdSchema,
+      planId: IdSchema.optional(),
+    }),
+    result: z.array(ArtifactSchema),
+  },
+  "artifacts.read": {
+    params: z.strictObject({ artifactId: IdSchema }),
+    result: ArtifactReadSchema,
+    /** Reading a large HTML/MD file is not a local-only operation. */
+    timeoutMs: 30_000,
+  },
+  "artifacts.write": {
+    params: z.strictObject({
+      artifactId: IdSchema,
+      content: z.string().max(512_000),
+    }),
+    result: ArtifactReadSchema,
+    timeoutMs: 30_000,
+  },
+  "artifacts.accept": {
+    params: z.strictObject({ artifactId: IdSchema }),
+    result: ArtifactSchema,
+  },
   "mcp.servers.list": {
     params: NoParams,
     result: z.array(McpServerSchema),
+  },
+  "mcp.tools.list": {
+    params: z.strictObject({ serverId: IdSchema }),
+    result: z.array(McpToolInfoSchema),
+    timeoutMs: 30_000,
   },
   "mcp.servers.add": {
     params: z.strictObject({

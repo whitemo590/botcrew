@@ -40,8 +40,43 @@ function defaultWsUrl(): string {
 
 /** Vite's env index signature is `any`; launder it through `unknown` before narrowing. */
 const envUrl: unknown = import.meta.env.VITE_WS_URL;
-export const WS_URL =
+const rawUrl =
   typeof envUrl === "string" && envUrl.trim().length > 0 ? envUrl.trim() : defaultWsUrl();
+
+/**
+ * A tunnel/public instance may require `AUTH_TOKEN`. The token arrives as `?token=...` once,
+ * is kept in sessionStorage, and is appended to the WebSocket URL (the only channel that needs
+ * it; static assets are not sensitive).
+ */
+const TOKEN_KEY = "botcrew.token";
+
+function authToken(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const fromQuery = new URL(window.location.href).searchParams.get("token");
+    if (fromQuery !== null && fromQuery !== "") {
+      window.sessionStorage.setItem(TOKEN_KEY, fromQuery);
+      return fromQuery;
+    }
+    return window.sessionStorage.getItem(TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function withAuthToken(raw: string): string {
+  const token = authToken();
+  if (token === "") return raw;
+  try {
+    const url = new URL(raw);
+    url.searchParams.set("token", token);
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
+export const WS_URL = withAuthToken(rawUrl);
 
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 10_000;

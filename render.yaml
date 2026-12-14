@@ -20,6 +20,9 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22.23.5
+      # A hosted service must listen on all interfaces; local runs default to loopback.
+      - key: HOST
+        value: 0.0.0.0
       # Strangers can reach this instance: no subprocesses, and settings are read-only.
       - key: PUBLIC_DEMO
         value: "1"

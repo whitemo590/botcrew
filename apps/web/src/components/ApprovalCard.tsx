@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Approval, ApprovalDecision } from "@botcrew/protocol";
 import {
   approvalResultText,
@@ -33,6 +33,13 @@ export function ApprovalCard({ approvalId }: ApprovalCardProps) {
   const bots = useStore((state) => state.bots);
   const [whyOpen, setWhyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (approval === null || approval.status !== "pending") return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [approval]);
 
   if (approval === null) {
     return (
@@ -43,6 +50,11 @@ export function ApprovalCard({ approvalId }: ApprovalCardProps) {
   }
 
   const pending = approval.status === "pending";
+  const expired = pending && approval.expiresAt <= now;
+  const remainingMs = Math.max(0, approval.expiresAt - now);
+  const remainingText = expired
+    ? "已过期，这次操作不会执行"
+    : `${Math.floor(remainingMs / 60_000)}:${String(Math.floor((remainingMs % 60_000) / 1000)).padStart(2, "0")} 后失效`;
 
   async function decide(current: Approval, decision: ApprovalDecision): Promise<void> {
     setBusy(true);
@@ -69,7 +81,14 @@ export function ApprovalCard({ approvalId }: ApprovalCardProps) {
       <p className="approval-question">{approval.question}</p>
       <p className="approval-context">
         {botName(bots, approval.botId)} · {formatTime(approval.createdAt)}
+        {approval.tool !== undefined ? ` · ${approval.tool}` : ""}
       </p>
+      {approval.argsSummary !== undefined ? (
+        <p className="approval-args">{approval.argsSummary}</p>
+      ) : null}
+      {pending ? (
+        <p className={`approval-ttl${expired ? " is-expired" : ""}`}>{remainingText}</p>
+      ) : null}
 
       <button
         type="button"
@@ -107,7 +126,7 @@ export function ApprovalCard({ approvalId }: ApprovalCardProps) {
             key={action.decision}
             type="button"
             className={action.className}
-            disabled={!pending || busy}
+            disabled={!pending || busy || expired}
             onClick={() => {
               void decide(approval, action.decision);
             }}
@@ -117,6 +136,12 @@ export function ApprovalCard({ approvalId }: ApprovalCardProps) {
         ))}
         {busy ? <span className="muted small">正在提交…</span> : null}
       </div>
+
+      {approval.scopeHint !== null && pending ? (
+        <p className="approval-footnote">
+          「一直允许」会记住：{scopeLabel(approval.scopeHint)}，可在右侧「权限」页撤销。
+        </p>
+      ) : null}
 
       {!pending ? (
         <p className={`approval-result approval-result-${approval.status}`}>

@@ -8,7 +8,18 @@ const MAX_HEIGHT_PX = 190;
 export function Composer() {
   const activeConversationId = useStore((state) => state.activeConversationId);
   const connection = useStore((state) => state.connection);
-  const [text, setText] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const text = activeConversationId ? drafts[activeConversationId] ?? "" : "";
+
+  function setText(value: string) {
+    if (!activeConversationId) return;
+    setDrafts(previous => {
+      const next = { ...previous };
+      if (value) next[activeConversationId] = value;
+      else delete next[activeConversationId];
+      return next;
+    });
+  }
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const offline = connection !== "online";
@@ -54,7 +65,7 @@ export function Composer() {
             ? offline
               ? "连接断开，正在重连…"
               : "先从左侧选择一个会话"
-            : "发消息给这个协作小组…（Enter 发送，Shift+Enter 换行）"
+            : "描述任务，或直接提问…"
         }
         disabled={disabled}
         onChange={(event) => setText(event.target.value)}
@@ -64,14 +75,14 @@ export function Composer() {
       <div className="composer-side">
         <button
           type="button"
-          className="btn btn-primary composer-send"
+          className="btn btn-primary composer-send" aria-label="发送" title="发送"
           disabled={disabled || text.trim().length === 0}
           onClick={submit}
         >
-          发送
+          <svg viewBox="0 0 24 24" width="21" height="21" stroke="currentColor" fill="none" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
         </button>
         <span className="composer-hint">
-          {text.length > MAX_LENGTH - 200 ? `${text.length}/${MAX_LENGTH}` : "Enter 发送"}
+          {text.length > MAX_LENGTH - 200 ? `${text.length}/${MAX_LENGTH}` : "Enter 发送　 Shift + Enter 换行"}
         </span>
       </div>
     </div>

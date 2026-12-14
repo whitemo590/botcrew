@@ -1,7 +1,7 @@
 import { newId, Methods, RpcCode, RpcError } from "@botcrew/protocol";
-import type { Peer } from "@botcrew/protocol";
+import type { Peer, ScheduleInput } from "@botcrew/protocol";
 import type { App } from "./app.ts";
-import type { Conversation, MemoryProposal } from "@botcrew/protocol";
+import type { Conversation, GrantCategory, MemoryProposal } from "@botcrew/protocol";
 
 /**
  * The single RPC entry point.
@@ -115,7 +115,29 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
 
   register("settings.testModel", async () => app.testModel());
 
-  register("bots.list", async () => store.bots());
+  register("bots.list", async () => app.listBots());
+
+  register("bots.create", async (raw) => {
+    const params = raw as { name: string; role: string; model?: string; norms?: string };
+    return app.createBot(params as Parameters<typeof app.createBot>[0]);
+  });
+
+  register("bots.update", async (raw) => {
+    const params = raw as {
+      botId: string;
+      name?: string;
+      role?: string;
+      model?: string;
+      norms?: string;
+    };
+    const { botId, ...patch } = params;
+    return app.updateBot(botId, patch as Parameters<typeof app.updateBot>[1]);
+  });
+
+  register("bots.archive", async (raw) => {
+    const params = raw as { botId: string; archived: boolean };
+    return app.setBotArchived(params.botId, params.archived);
+  });
 
   register("conversations.list", async () => store.conversations());
 
@@ -212,33 +234,33 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
     return store.latestPlan(params.conversationId);
   });
 
+  register("plans.get", async (raw) => {
+    const params = raw as { planId: string };
+    return store.planById(params.planId);
+  });
+
   register("plans.resolve", async (raw) => {
     const params = raw as {
       planId: string;
       action: "start" | "start_relaxed" | "modify";
       patch?: unknown;
+      autoApproveScopes?: GrantCategory[];
     };
-    return app.confirmPlan(params.planId, params.action, params.patch);
+    return app.confirmPlan(
+      params.planId,
+      params.action,
+      params.patch,
+      params.autoApproveScopes,
+    );
   });
 
   register("steps.retry", async (raw) => {
     const params = raw as { planId: string; stepId: string };
-    const plan = store.loadPlan(params.planId);
-    if (plan === null) throw new RpcError(RpcCode.invalidParams, "plan.not_found");
-    const step = plan.steps.find((s) => s.id === params.stepId);
-    if (step === undefined) throw new RpcError(RpcCode.invalidParams, "step.not_found");
-    const updated = store.transaction((tx) => {
-      const fresh = store.loadPlan(params.planId);
-      if (fresh === null) throw new RpcError(RpcCode.invalidParams, "plan.not_found");
-      const steps = fresh.steps.map((s) =>
-        s.id === params.stepId ? { ...s, state: "pending" as const, attempt: 0, unmet: [] } : s,
-      );
-      const next = { ...fresh, steps, status: "started" as const };
-      tx.savePlan(next);
-      return next;
-    });
-    app.emit("plan.updated", { plan: updated });
-    return { runId: step.runId ?? "" };
+    // A manual retry gets a fresh run and a fresh retry budget; the engine bumps retrySeq so the
+    // dispatch key cannot collide with the failed run.
+    const plan = await app.engine.retryStep(params.planId, params.stepId);
+    app.emit("plan.updated", { plan });
+    return plan;
   });
 
   register("steps.takeOver", async (raw) => {
@@ -247,14 +269,63 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
       stepId: string;
       action: "human_will_do" | "skip" | "abandon";
     };
-    const plan = app.engine.takeOver(params.planId, params.stepId, params.action);
+    const plan = await app.engine.takeOver(params.planId, params.stepId, params.action);
+    // A human may have just dropped the missing file in place; capture it against the artifact
+    // version so the delivery page and the receipt can point at real bytes.
+    await app.recordArtifacts(params.planId, params.stepId).catch(() => undefined);
     app.emit("plan.updated", { plan });
     return plan;
   });
 
   register("memory.list", async (raw) => {
-    const params = raw as { scope: "bot" | "group"; ownerId: string };
+    const params = raw as { scope: "bot" | "group" | "project"; ownerId: string };
     return store.memoryItems(params.scope, params.ownerId);
+  });
+
+  register("memory.add", async (raw) => {
+    const params = raw as {
+      scope: "bot" | "group" | "project";
+      ownerId: string;
+      text: string;
+      layer?: "resident" | "reference";
+      expiresAt?: number | null;
+    };
+    const now = Date.now();
+    const item = {
+      id: newId("mem"),
+      scope: params.scope,
+      ownerId: params.ownerId,
+      layer: params.layer ?? "resident",
+      text: params.text.trim(),
+      source: "manual",
+      confirmed: true,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt: params.expiresAt ?? null,
+      lastUsedAt: null,
+    };
+    store.insertMemory(item);
+    return item;
+  });
+
+  register("memory.update", async (raw) => {
+    const params = raw as {
+      id: string;
+      text?: string;
+      layer?: "resident" | "reference";
+      expiresAt?: number | null;
+    };
+    const updated = store.updateMemory(
+      params.id,
+      {
+        ...(params.text === undefined ? {} : { text: params.text.trim() }),
+        ...(params.layer === undefined ? {} : { layer: params.layer }),
+        ...(params.expiresAt === undefined ? {} : { expiresAt: params.expiresAt }),
+      },
+      Date.now(),
+    );
+    if (updated === null) throw new RpcError(RpcCode.invalidParams, "memory.not_found");
+    return updated;
   });
 
   register("memory.resolve", async (raw) => {
@@ -268,6 +339,7 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
     }
 
     const id = newId("mem");
+    const now = Date.now();
     store.insertMemory({
       id,
       scope: proposal.scope,
@@ -276,7 +348,9 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
       text: proposal.text,
       source: "user_confirmed",
       confirmed: true,
-      createdAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+      expiresAt: null,
       lastUsedAt: null,
     });
     store.resolveProposal(params.proposalId, "accepted");
@@ -300,9 +374,184 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
     return { items, nextCursor };
   });
 
+  register("artifacts.list", async (raw) => {
+    const params = raw as { conversationId: string; planId?: string };
+    return store.artifacts(params.conversationId, params.planId);
+  });
+
+  register("artifacts.read", async (raw) => {
+    const params = raw as { artifactId: string };
+    return app.readArtifact(params.artifactId);
+  });
+
+  register("artifacts.write", async (raw) => {
+    const params = raw as { artifactId: string; content: string };
+    return app.writeArtifact(params.artifactId, params.content);
+  });
+
+  register("artifacts.accept", async (raw) => {
+    const params = raw as { artifactId: string };
+    return app.acceptArtifact(params.artifactId);
+  });
+
+  register("templates.list", async () => app.listTemplates());
+
+  register("templates.import", async (raw) => {
+    const params = raw as {
+      name: string;
+      description: string;
+      topicLabel: string;
+      defaultTitle: string;
+      budgetUsd: number;
+      steps: unknown[];
+    };
+    return app.importTemplate(params);
+  });
+
+  register("templates.export", async (raw) => {
+    const params = raw as { templateId: string };
+    return app.exportTemplate(params.templateId);
+  });
+
+  register("templates.delete", async (raw) => {
+    const params = raw as { templateId: string };
+    return { removed: app.deleteTemplate(params.templateId) };
+  });
+
+  register("projects.list", async () => app.listProjects());
+
+  register("projects.create", async (raw) => {
+    const params = raw as { name: string; description?: string; instructions?: string };
+    return app.createProject(params);
+  });
+
+  register("projects.update", async (raw) => {
+    const params = raw as {
+      projectId: string;
+      name?: string;
+      description?: string;
+      instructions?: string;
+      archived?: boolean;
+    };
+    return app.updateProject(params.projectId, params);
+  });
+
+  register("notifications.list", async (raw) => {
+    const params = raw as { limit?: number; unreadOnly?: boolean };
+    return app.listNotifications(params.limit ?? 50, params.unreadOnly ?? false);
+  });
+
+  register("notifications.markRead", async (raw) => {
+    const params = raw as { id: string };
+    return app.markNotificationRead(params.id);
+  });
+
+  register("notifications.markAllRead", async () => ({
+    updated: app.markAllNotificationsRead(),
+  }));
+
+  register("jobs.list", async (raw) => {
+    const params = raw as {
+      limit?: number;
+      offset?: number;
+      projectId?: string;
+      apiKeyId?: string | null;
+    };
+    return app.listJobs(
+      params.limit ?? 50,
+      params.offset ?? 0,
+      params.apiKeyId ?? null,
+      params.projectId ?? null,
+    );
+  });
+
+  register("jobs.get", async (raw) => {
+    const params = raw as { jobId: string };
+    return app.getJob(params.jobId);
+  });
+
+  register("jobs.create", async (raw) => {
+    const params = raw as {
+      templateId: string;
+      title?: string;
+      topic: string;
+      projectId?: string;
+    };
+    return app.createJob(params);
+  });
+
+  register("jobs.accept", async (raw) => {
+    const params = raw as { jobId: string };
+    return app.acceptJob(params.jobId);
+  });
+
+  register("jobs.receipt", async (raw) => {
+    const params = raw as { jobId: string };
+    return app.jobReceipt(params.jobId);
+  });
+
+  register("jobs.share", async (raw) => {
+    const params = raw as { jobId: string };
+    return app.shareJob(params.jobId);
+  });
+
+  register("schedules.list", async () => app.listSchedules());
+
+  register("schedules.create", async raw => app.createSchedule(raw as ScheduleInput));
+
+  register("schedules.setEnabled", async (raw) => {
+    const params = raw as { scheduleId: string; enabled: boolean };
+    return app.setScheduleEnabled(params.scheduleId, params.enabled);
+  });
+
+  register("schedules.delete", async (raw) => {
+    const params = raw as { scheduleId: string };
+    return { removed: app.deleteSchedule(params.scheduleId) };
+  });
+
+  register("schedules.runNow", async (raw) => {
+    const params = raw as { scheduleId: string };
+    return app.runScheduleNow(params.scheduleId);
+  });
+
+  register("usage.summary", async () => app.usageSummary());
+
+  register("usage.export", async (raw) => {
+    const params = raw as { since?: number; until?: number };
+    return app.exportUsage(null, params.since, params.until);
+  });
+
+  register("apiKeys.list", async () => app.listApiKeys());
+
+  register("apiKeys.create", async (raw) => {
+    const params = raw as { name: string; dailyBudgetUsd?: number };
+    return app.createApiKey(params.name, params.dailyBudgetUsd ?? 0);
+  });
+
+  register("apiKeys.revoke", async (raw) => {
+    const params = raw as { keyId: string };
+    return { revoked: app.revokeApiKey(params.keyId) };
+  });
+
+  register("skills.list", async () => app.listSkills());
+
+  register("skills.read", async (raw) => {
+    const params = raw as { name: string };
+    return app.readSkill(params.name);
+  });
+
   register("mcp.servers.list", async () => store.mcpServers());
 
+  register("mcp.tools.list", async (raw) => {
+    const params = raw as { serverId: string };
+    return app.listMcpTools(params.serverId);
+  });
+
   register("mcp.servers.add", async (raw) => {
+    if (app.config.lockSettings) {
+      // Adding a server is adding a process; on a locked/public instance that is the owner's job.
+      throw new RpcError(RpcCode.policyDenied, "settings.locked");
+    }
     const params = raw as {
       name: string;
       command: string;
@@ -323,6 +572,9 @@ export function registerMethods(peer: Peer, deps: RpcDeps): void {
   });
 
   register("mcp.servers.remove", async (raw) => {
+    if (app.config.lockSettings) {
+      throw new RpcError(RpcCode.policyDenied, "settings.locked");
+    }
     const params = raw as { id: string };
     return { removed: store.removeMcp(params.id) };
   });
@@ -350,6 +602,37 @@ function mapError(message: string): RpcError {
   if (message.startsWith("step.")) return new RpcError(RpcCode.stepBlocked, message);
   if (message.startsWith("budget.")) return new RpcError(RpcCode.budgetExceeded, message);
   if (message.startsWith("policy.")) return new RpcError(RpcCode.policyDenied, message);
+  if (message.startsWith("job.not_done")) return new RpcError(RpcCode.stepBlocked, message);
+  if (message.startsWith("job.") || message.startsWith("template.")) {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
+  if (message.startsWith("share.")) {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
+  if (message.startsWith("schedule.")) {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
+  if (message.startsWith("bot.")) {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
+  if (message === "skill.not_found") {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
+  if (message.startsWith("mcp.public_demo")) {
+    return new RpcError(RpcCode.policyDenied, message);
+  }
+  if (message.startsWith("mcp.")) {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
+  if (message === "api_key.quota_exceeded") {
+    return new RpcError(RpcCode.budgetExceeded, message);
+  }
+  if (message.startsWith("api_key.")) {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
+  if (message.startsWith("usage.")) {
+    return new RpcError(RpcCode.invalidParams, message);
+  }
   // A rejected settings patch is the caller's mistake, not a server fault.
   if (message.startsWith("settings.")) return new RpcError(RpcCode.invalidParams, message);
   return new RpcError(RpcCode.internal, "internal");

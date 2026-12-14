@@ -1,141 +1,30 @@
-import { Events } from "@botcrew/protocol";
 import type {
-  AppInfo,
   Approval,
   ApprovalDecision,
-  AuditItem,
   Bot,
   Conversation,
   EventPayload,
-  Grant,
-  MemoryProposal,
+  GrantCategory,
+  Job,
   Message,
-  ModelTestResult,
   Plan,
   PlanPatch,
-  SettingsPatch,
-  SettingsView,
 } from "@botcrew/protocol";
-import { useSyncExternalStore } from "react";
+import { Events } from "@botcrew/protocol";
 import { describeRpcError, previewText, shorten } from "./format.ts";
 import { connectPeer, rpc } from "./peer.ts";
-import type { ConnectionStatus } from "./peer.ts";
-
-/**
- * One hand-written store, read through `useSyncExternalStore`. State is replaced immutably;
- * individual records (messages, plans, approvals) keep their identity unless they actually
- * changed, which is what lets `memo` skip the untouched parts of a streaming chat.
- */
-
-/** Run status as the UI needs it — derived from the event payload instead of re-declared. */
-export type RunView = Omit<EventPayload<"chat.runState">, "runId">;
-
-/** A conversation's last known message, truncated once on the way in. */
-export interface ConversationPreview {
-  readonly text: string;
-  readonly ts: number;
-}
-
-export interface AppState {
-  readonly connection: ConnectionStatus;
-  readonly boot: "idle" | "loading" | "ready" | "failed";
-  readonly info: AppInfo | null;
-  readonly bots: Bot[];
-  readonly conversations: Conversation[];
-  readonly activeConversationId: string | null;
-  readonly messages: Message[];
-  readonly messagesLoading: boolean;
-  /** Cursor for the page *before* `messages`; null means the server has nothing older. */
-  readonly messagesCursor: string | null;
-  readonly messagesLoadingOlder: boolean;
-  /**
-   * Last message per conversation, for the sidebar. Only the active conversation is accurate:
-   * filling the rest would mean one request per row, so those rows say so instead.
-   */
-  readonly previews: Record<string, ConversationPreview>;
-  readonly newChatOpen: boolean;
-  readonly plans: Record<string, Plan>;
-  readonly approvals: Record<string, Approval>;
-  readonly proposals: Record<string, MemoryProposal>;
-  readonly grants: Record<string, Grant[]>;
-  readonly grantsLoading: boolean;
-  readonly grantsVersion: Record<string, number>;
-  readonly audit: AuditItem[];
-  readonly auditCursor: string | null;
-  readonly auditLoading: boolean;
-  readonly auditLoaded: boolean;
-  readonly runs: Record<string, RunView>;
-  readonly settings: SettingsView | null;
-  readonly settingsOpen: boolean;
-  readonly settingsBusy: boolean;
-  readonly settingsTest: ModelTestResult | null;
-  readonly error: string | null;
-}
-
-const initialState: AppState = {
-  connection: "connecting",
-  boot: "idle",
-  info: null,
-  bots: [],
-  conversations: [],
-  activeConversationId: null,
-  messages: [],
-  messagesLoading: false,
-  messagesCursor: null,
-  messagesLoadingOlder: false,
-  previews: {},
-  newChatOpen: false,
-  plans: {},
-  approvals: {},
-  proposals: {},
-  grants: {},
-  grantsLoading: false,
-  grantsVersion: {},
-  audit: [],
-  auditCursor: null,
-  auditLoading: false,
-  auditLoaded: false,
-  runs: {},
-  settings: null,
-  settingsOpen: false,
-  settingsBusy: false,
-  settingsTest: null,
-  error: null,
-};
-
-let state: AppState = initialState;
-
-const listeners = new Set<() => void>();
-
-function set(patch: Partial<AppState>): void {
-  state = { ...state, ...patch };
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-export function getState(): AppState {
-  return state;
-}
-
-/**
- * Selectors must return a stable reference (a record from state, a primitive, or null):
- * returning a freshly allocated object would make `useSyncExternalStore` loop forever.
- */
-export function useStore<T>(selector: (current: AppState) => T): T {
-  return useSyncExternalStore(subscribe, () => selector(state));
-}
-
-const TERMINAL_RUN = new Set(["done", "failed", "aborted"]);
-
-export function isRunTerminal(status: string): boolean {
-  return TERMINAL_RUN.has(status);
-}
+import { state, set, fail, isRunTerminal, type ConversationPreview, type RunView } from "./state/core.ts";
+export { getState, useStore, isRunTerminal, type AppState, type ConversationPreview, type RunView } from "./state/core.ts";
+import { loadUsage, scheduleUsageRefresh, applySettings } from "./state/settings.ts";
+export * from "./state/settings.ts";
+import { loadProjects, loadTemplates } from "./state/projects.ts";
+export * from "./state/projects.ts";
+import { loadNotifications } from "./state/activity.ts";
+export * from "./state/activity.ts";
+import { loadArtifacts } from "./state/artifacts.ts";
+export * from "./state/artifacts.ts";
+import { loadSchedules } from "./state/schedules.ts";
+export * from "./state/schedules.ts";
 
 /* ---------------------------------------------------------------- lifecycle */
 
@@ -144,9 +33,12 @@ let bootstrapping = false;
 let resyncing = false;
 let messageLoadToken = 0;
 let olderLoadToken = 0;
-let grantsLoadToken = 0;
+let jobsLoadToken = 0;
+let jobsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let clientMessageSeq = 0;
 const finalRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Plans whose one-shot `plans.get` is in flight; prevents a remount loop while it loads. */
+const loadingPlans = new Set<string>();
 
 export function start(): void {
   if (started) return;
@@ -181,11 +73,20 @@ async function bootstrap(): Promise<void> {
     const activeConversationId = state.activeConversationId ?? list[0]?.id ?? null;
     set({ info, bots, conversations: list, activeConversationId, boot: "ready" });
 
-    const tasks: Promise<void>[] = [loadApprovals()];
+    const tasks: Promise<void>[] = [
+      loadApprovals(),
+      loadJobs(),
+      loadProjects(),
+      loadTemplates(),
+      loadNotifications(),
+      loadSchedules(),
+      loadUsage(),
+    ];
     if (activeConversationId !== null) {
       tasks.push(
         loadMessages(activeConversationId, "replace"),
         loadLatestPlan(activeConversationId),
+        loadArtifacts(activeConversationId),
       );
     }
     await Promise.all(tasks);
@@ -348,6 +249,23 @@ async function loadLatestPlan(conversationId: string): Promise<void> {
   if (plan !== null) putPlan(plan);
 }
 
+/**
+ * A card that survived a reload only knows its plan id. Fetch it once on mount; without this,
+ * every plan except the newest rendered "计划数据尚未加载" forever.
+ */
+export async function ensurePlan(planId: string): Promise<void> {
+  if (state.plans[planId] !== undefined || loadingPlans.has(planId)) return;
+  loadingPlans.add(planId);
+  try {
+    const plan = await rpc("plans.get", { planId });
+    if (plan !== null) putPlan(plan);
+  } catch (error) {
+    fail(error);
+  } finally {
+    loadingPlans.delete(planId);
+  }
+}
+
 async function loadApprovals(): Promise<void> {
   const list = await rpc("approvals.list", { status: "all" });
   const approvals: Record<string, Approval> = {};
@@ -387,11 +305,20 @@ async function resync(): Promise<void> {
     error: null,
   });
   try {
-    const tasks: Promise<void>[] = [loadApprovals()];
+    const tasks: Promise<void>[] = [
+      loadApprovals(),
+      loadJobs(),
+      loadProjects(),
+      loadTemplates(),
+      loadNotifications(),
+      loadSchedules(),
+      loadUsage(),
+    ];
     if (conversationId !== null) {
       tasks.push(
         loadMessages(conversationId, "replace"),
         loadLatestPlan(conversationId),
+        loadArtifacts(conversationId),
       );
     }
     await Promise.all(tasks);
@@ -405,19 +332,30 @@ async function resync(): Promise<void> {
 /* ------------------------------------------------------------------- actions */
 
 export async function selectConversation(conversationId: string): Promise<void> {
-  if (conversationId === state.activeConversationId) return;
+  if (conversationId === state.activeConversationId) {
+    closeMobileDrawers();
+    return;
+  }
   // A paged read that lands after the switch belongs to the conversation we just left.
   olderLoadToken += 1;
   set({
     activeConversationId: conversationId,
+    mobileSidebarOpen: false,
+    mobilePanelOpen: false,
     messages: [],
     messagesLoading: true,
     messagesCursor: null,
     messagesLoadingOlder: false,
+    artifacts: [],
+    artifactsLoading: true,
     error: null,
   });
   try {
-    await Promise.all([loadMessages(conversationId, "replace"), loadLatestPlan(conversationId)]);
+    await Promise.all([
+      loadMessages(conversationId, "replace"),
+      loadLatestPlan(conversationId),
+      loadArtifacts(conversationId),
+    ]);
   } catch (error) {
     fail(error);
   }
@@ -453,11 +391,19 @@ export async function sendMessage(text: string): Promise<void> {
   }
 }
 
+/** Stop a run. The server aborts the model loop and the tool signal, then the plan blocks. */
+export async function abortRun(runId: string): Promise<void> {
+  try {
+    await rpc("chat.abort", { runId });
+  } catch (error) {
+    fail(error);
+  }
+}
+
 export async function resolveApproval(
   approvalId: string,
   decision: ApprovalDecision,
-): Promise<void> {
-  try {
+): Promise<void> {  try {
     await rpc("approvals.resolve", { approvalId, decision });
     const current = state.approvals[approvalId];
     if (current === undefined) return;
@@ -483,9 +429,15 @@ export async function resolvePlan(
   planId: string,
   action: "start" | "start_relaxed" | "modify",
   patch?: PlanPatch,
+  autoApproveScopes?: GrantCategory[],
 ): Promise<void> {
   try {
-    const plan = await rpc("plans.resolve", { planId, action, patch });
+    const plan = await rpc("plans.resolve", {
+      planId,
+      action,
+      ...(patch === undefined ? {} : { patch }),
+      ...(autoApproveScopes === undefined ? {} : { autoApproveScopes }),
+    });
     putPlan(plan);
   } catch (error) {
     fail(error);
@@ -505,84 +457,12 @@ export async function takeOverStep(
   }
 }
 
-export async function resolveMemoryProposal(
-  proposalId: string,
-  action: "accept" | "reject",
-): Promise<void> {
+/** Manual retry: the server bumps retrySeq, so this creates a new run, not a no-op. */
+export async function retryStep(planId: string, stepId: string): Promise<void> {
   try {
-    await rpc("memory.resolve", { proposalId, action });
-    const current = state.proposals[proposalId];
-    if (current === undefined) return;
-    set({
-      proposals: {
-        ...state.proposals,
-        [proposalId]: { ...current, status: action === "accept" ? "accepted" : "rejected" },
-      },
-    });
+    const plan = await rpc("steps.retry", { planId, stepId });
+    putPlan(plan);
   } catch (error) {
-    fail(error);
-  }
-}
-
-export async function loadGrants(botId: string): Promise<void> {
-  const token = ++grantsLoadToken;
-  set({ grantsLoading: true });
-  try {
-    const list = await rpc("grants.list", { botId, includeRevoked: false });
-    if (token !== grantsLoadToken) return;
-    set({ grants: { ...state.grants, [botId]: list }, grantsLoading: false });
-  } catch (error) {
-    if (token === grantsLoadToken) set({ grantsLoading: false });
-    fail(error);
-  }
-}
-
-export async function revokeGrant(botId: string, grantId: string): Promise<void> {
-  try {
-    await rpc("grants.revoke", { grantId });
-    const list = state.grants[botId];
-    if (list === undefined) return;
-    set({
-      grants: {
-        ...state.grants,
-        [botId]: list.map((grant) =>
-          grant.id === grantId ? { ...grant, revokedAt: Date.now() } : grant,
-        ),
-      },
-    });
-  } catch (error) {
-    fail(error);
-  }
-}
-
-export async function loadAudit(reset: boolean): Promise<void> {
-  if (state.auditLoading) return;
-  if (!reset && state.auditLoaded && state.auditCursor === null) return;
-  set({ auditLoading: true });
-  try {
-    const page = await rpc("audit.list", {
-      limit: 50,
-      cursor: reset ? undefined : state.auditCursor ?? undefined,
-    });
-    if (reset) {
-      set({
-        audit: page.items,
-        auditCursor: page.nextCursor,
-        auditLoading: false,
-        auditLoaded: true,
-      });
-      return;
-    }
-    const seen = new Set(state.audit.map((item) => item.id));
-    const fresh = page.items.filter((item) => !seen.has(item.id));
-    set({
-      audit: [...state.audit, ...fresh],
-      auditCursor: page.nextCursor,
-      auditLoading: false,
-      auditLoaded: true,
-    });
-  } catch (error) {
-    set({ auditLoading: false });
     fail(error);
   }
 }
@@ -591,10 +471,189 @@ export function dismissError(): void {
   set({ error: null });
 }
 
-function fail(error: unknown): void {
-  set({ error: describeRpcError(error) });
+/* -------------------------------------------------------------------- jobs */
+
+export async function loadJobs(): Promise<void> {
+  const token = ++jobsLoadToken;
+  set({ jobsLoading: true });
+  try {
+    const list = await rpc("jobs.list", { limit: 50, offset: 0 });
+    if (token !== jobsLoadToken) return;
+    set({ jobs: list, jobsLoading: false });
+    void loadNotifications();
+  } catch (error) {
+    if (token === jobsLoadToken) set({ jobsLoading: false });
+    fail(error);
+  }
 }
 
+function scheduleJobsRefresh(): void {
+  if (jobsRefreshTimer !== null) clearTimeout(jobsRefreshTimer);
+  jobsRefreshTimer = setTimeout(() => {
+    jobsRefreshTimer = null;
+    void loadJobs();
+  }, 300);
+}
+
+export function openNewJob(): void {
+  set({ newJobOpen: true, newJobError: null });
+  if (state.templates.length === 0) void loadTemplates();
+}
+
+export function closeNewJob(): void {
+  set({ newJobOpen: false, newJobBusy: false, newJobError: null });
+}
+
+export type JobOutcome =
+  | { readonly ok: true; readonly job: Job }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Create a job from a built-in template. The server builds the plan (no model), so this is the
+ * shortest path from "I want a brief about X" to a plan card the user can confirm.
+ */
+export async function createJob(input: {
+  templateId: string;
+  topic: string;
+  title?: string;
+  projectId?: string | null;
+}): Promise<JobOutcome> {
+  set({ newJobBusy: true, newJobError: null });
+  try {
+    const result = await rpc("jobs.create", {
+      templateId: input.templateId,
+      topic: input.topic,
+      ...(input.title === undefined || input.title.trim() === ""
+        ? {}
+        : { title: input.title }),
+      ...(input.projectId === undefined || input.projectId === null
+        ? {}
+        : { projectId: input.projectId }),
+    });
+    putPlan(result.plan);
+    const conversation = {
+      id: result.job.conversationId,
+      kind: "group" as const,
+      title: result.job.title,
+      createdAt: result.job.createdAt,
+      members: [],
+    };
+    // A conversation event can arrive before the response and already contain the real members.
+    if (!state.conversations.some(item => item.id === conversation.id)) upsertConversation(conversation);
+    set({
+      activeProjectId: result.job.projectId,
+      newJobOpen: false,
+      newJobBusy: false,
+      newJobError: null,
+      jobs: [result.job, ...state.jobs.filter((job) => job.id !== result.job.id)],
+    });
+    await selectConversation(result.job.conversationId);
+    return { ok: true, job: result.job };
+  } catch (error) {
+    const message = describeRpcError(error);
+    set({ newJobBusy: false, newJobError: message });
+    return { ok: false, message };
+  }
+}
+
+/* --------------------------------------------------------------- schedules */
+
+export async function runScheduleNow(scheduleId: string): Promise<boolean> {
+  try {
+    const result = await rpc("schedules.runNow", { scheduleId });
+    putPlan(result.plan);
+    await loadJobs();
+    await selectConversation(result.job.conversationId);
+    return true;
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------- bots */
+
+export function openBotEditor(botId: string | null): void {
+  set({ botDialogOpen: true, editingBotId: botId, botError: null });
+}
+
+export function closeBotEditor(): void {
+  set({ botDialogOpen: false, editingBotId: null, botBusy: false, botError: null });
+}
+
+/** On small screens the sidebar and the right panel become mutually exclusive drawers. */
+export function toggleMobileSidebar(): void {
+  set({
+    mobileSidebarOpen: !state.mobileSidebarOpen,
+    mobilePanelOpen: false,
+  });
+}
+
+export function toggleMobilePanel(): void {
+  set({
+    mobilePanelOpen: !state.mobilePanelOpen,
+    mobileSidebarOpen: false,
+  });
+}
+
+export function closeMobileDrawers(): void {
+  set({ mobileSidebarOpen: false, mobilePanelOpen: false });
+}
+
+export async function saveBot(input: {
+  botId?: string;
+  name: string;
+  role: Bot["role"];
+  model: string;
+  norms: string;
+}): Promise<boolean> {
+  set({ botBusy: true, botError: null });
+  try {
+    const bot =
+      input.botId === undefined
+        ? await rpc("bots.create", {
+            name: input.name,
+            role: input.role,
+            model: input.model,
+            norms: input.norms,
+          })
+        : await rpc("bots.update", {
+            botId: input.botId,
+            name: input.name,
+            role: input.role,
+            model: input.model,
+            norms: input.norms,
+          });
+    set({
+      bots: state.bots.some((candidate) => candidate.id === bot.id)
+        ? state.bots.map((candidate) => (candidate.id === bot.id ? bot : candidate))
+        : [...state.bots, bot],
+      botDialogOpen: false,
+      editingBotId: null,
+      botBusy: false,
+      botError: null,
+    });
+    return true;
+  } catch (error) {
+    set({ botBusy: false, botError: describeRpcError(error) });
+    return false;
+  }
+}
+
+export async function setBotArchived(botId: string, archived: boolean): Promise<void> {
+  set({ botBusy: true, botError: null });
+  try {
+    const bot = await rpc("bots.archive", { botId, archived });
+    set({
+      bots: state.bots.map((candidate) => (candidate.id === bot.id ? bot : candidate)),
+      botBusy: false,
+    });
+  } catch (error) {
+    set({ botBusy: false, botError: describeRpcError(error) });
+  }
+}
+
+/** Returns the absolute, signed read-only URL for a receipt, or null on failure. */
 /* ------------------------------------------------- conversations & contracts */
 
 export interface NewConversationInput {
@@ -735,11 +794,65 @@ function applyDelta(data: EventPayload<"chat.delta">): void {
   set({ messages, ...(preview === null ? {} : preview) });
 }
 
+/**
+ * A persisted message, from the server. Replaces the streaming placeholder when there is one
+ * (chat.delta creates a row keyed by runId before the final message exists) and otherwise
+ * inserts in timestamp order.
+ */
+function upsertMessage(message: Message): void {
+  const preview = previewPatch(message.conversationId, message);
+  if (message.conversationId !== state.activeConversationId) {
+    if (preview !== null) set(preview);
+    return;
+  }
+
+  const existing = state.messages.findIndex((candidate) => candidate.id === message.id);
+  if (existing !== -1) {
+    const next = state.messages.slice();
+    next[existing] = message;
+    set({ messages: next, ...(preview === null ? {} : preview) });
+    return;
+  }
+
+  const placeholder =
+    message.runId === null
+      ? -1
+      : state.messages.findIndex(
+          (candidate) =>
+            candidate.id === message.runId &&
+            candidate.runId === message.runId &&
+            candidate.content.kind === "text",
+        );
+  if (placeholder !== -1) {
+    const next = state.messages.slice();
+    next[placeholder] = message;
+    set({ messages: next, ...(preview === null ? {} : preview) });
+    return;
+  }
+
+  let index = state.messages.length;
+  for (let cursor = state.messages.length - 1; cursor >= 0; cursor -= 1) {
+    const candidate = state.messages[cursor];
+    if (candidate !== undefined && candidate.createdAt <= message.createdAt) {
+      index = cursor + 1;
+      break;
+    }
+  }
+  const next = state.messages.slice();
+  next.splice(index, 0, message);
+  set({ messages: next, ...(preview === null ? {} : preview) });
+}
+
 function handleEvent(event: string, payload: unknown): void {
   switch (event) {
     case "chat.delta": {
       const parsed = Events["chat.delta"].safeParse(payload);
       if (parsed.success) applyDelta(parsed.data);
+      return;
+    }
+    case "message.created": {
+      const parsed = Events["message.created"].safeParse(payload);
+      if (parsed.success) upsertMessage(parsed.data.message);
       return;
     }
     case "chat.runState": {
@@ -764,6 +877,54 @@ function handleEvent(event: string, payload: unknown): void {
       const parsed = Events["plan.updated"].safeParse(payload);
       if (!parsed.success) return;
       putPlan(parsed.data.plan);
+      scheduleJobsRefresh();
+      scheduleUsageRefresh();
+      return;
+    }
+    case "notifications.changed": {
+      const parsed = Events["notifications.changed"].safeParse(payload);
+      if (!parsed.success) return;
+      const notification = parsed.data.notification;
+      set({
+        notifications: [
+          notification,
+          ...state.notifications.filter((item) => item.id !== notification.id),
+        ].slice(0, 50),
+      });
+      return;
+    }
+    case "jobs.changed": {
+      const parsed = Events["jobs.changed"].safeParse(payload);
+      if (!parsed.success) return;
+      set({
+        jobs: [
+          parsed.data.job,
+          ...state.jobs.filter((job) => job.id !== parsed.data.job.id),
+        ],
+      });
+      return;
+    }
+    case "schedules.changed": {
+      void loadSchedules();
+      return;
+    }
+    case "bots.changed": {
+      const parsed = Events["bots.changed"].safeParse(payload);
+      if (!parsed.success) return;
+      const bot = parsed.data.bot;
+      set({
+        bots: state.bots.some((candidate) => candidate.id === bot.id)
+          ? state.bots.map((candidate) => (candidate.id === bot.id ? bot : candidate))
+          : [...state.bots, bot],
+      });
+      return;
+    }
+    case "artifacts.changed": {
+      const parsed = Events["artifacts.changed"].safeParse(payload);
+      if (!parsed.success) return;
+      if (parsed.data.conversationId === state.activeConversationId) {
+        void loadArtifacts(parsed.data.conversationId);
+      }
       return;
     }
     case "grants.changed": {
@@ -811,70 +972,3 @@ function handleEvent(event: string, payload: unknown): void {
       return;
   }
 }
-
-/* ---------------------------------------------------------------- settings */
-
-/**
- * Settings live next to `info` because the sidebar reads its model line from `info`. Keeping the
- * two in sync here means a save and a broadcast touch exactly one place.
- */
-function applySettings(settings: SettingsView): void {
-  const info = state.info;
-  set({
-    settings,
-    info:
-      info === null
-        ? info
-        : {
-            ...info,
-            model: {
-              provider: settings.model.provider,
-              name: settings.model.model,
-              configured: settings.model.configured,
-            },
-          },
-  });
-}
-
-export function openSettings(): void {
-  set({ settingsOpen: true, settingsTest: null });
-  if (state.settings === null) void loadSettings();
-}
-
-export function closeSettings(): void {
-  set({ settingsOpen: false, settingsTest: null });
-}
-
-export async function loadSettings(): Promise<void> {
-  try {
-    applySettings(await rpc("settings.get", {}));
-  } catch (error) {
-    set({ error: describeRpcError(error) });
-  }
-}
-
-export async function saveSettings(patch: SettingsPatch): Promise<boolean> {
-  set({ settingsBusy: true });
-  try {
-    applySettings(await rpc("settings.update", patch));
-    set({ settingsBusy: false, settingsTest: null });
-    return true;
-  } catch (error) {
-    set({ settingsBusy: false, error: describeRpcError(error) });
-    return false;
-  }
-}
-
-export async function testModelSettings(): Promise<void> {
-  set({ settingsBusy: true, settingsTest: null });
-  try {
-    const result = await rpc("settings.testModel", {});
-    set({ settingsTest: result, settingsBusy: false });
-  } catch (error) {
-    set({
-      settingsBusy: false,
-      settingsTest: { ok: false, latencyMs: 0, message: describeRpcError(error) },
-    });
-  }
-}
-

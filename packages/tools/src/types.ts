@@ -27,11 +27,15 @@ export interface ToolContext {
     text: string,
     scope: "bot" | "group",
   ) => Promise<{ proposalId: string }>;
-  onAssignTask: (args: {
-    stepId: string;
-    botId: string;
-    task: string;
-  }) => Promise<{ ok: boolean; blockedReason?: string }>;
+  /**
+   * Persist a plan submitted by the coordinator. The server validates the plan and returns a
+   * tool result; the tool never touches the store itself.
+   */
+  onSubmitPlan: (input: {
+    steps: unknown[];
+    budgetUsd?: number | undefined;
+    estimatedUsd?: number | undefined;
+  }) => Promise<ToolResult>;
   /** Relative to workspace, e.g. "skills". */
   skillDir: string;
 }
@@ -45,6 +49,11 @@ export interface ToolResult {
    * policy/audit code can branch on a code without narrowing `unknown`.
    */
   reason?: string;
+  /**
+   * A successful call that ends the turn. Submitting a plan is the only current use: the next
+   * actor is the user (confirm), not another model round.
+   */
+  stopAfter?: boolean;
 }
 
 export type ToolCategory =

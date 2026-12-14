@@ -45,7 +45,7 @@ test("plan.duplicate_step_id", () => {
 });
 
 test("plan.owner_unresolved", () => {
-  const result = check([step("a", { owner: { role: "astronaut" } })]);
+  const result = check([step("a", { owner: { role: "builder" } })]);
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.reasonCode, "plan.owner_unresolved");
 });

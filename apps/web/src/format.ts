@@ -8,6 +8,7 @@ import type {
   Conversation,
   GrantCategory,
   GrantScope,
+  Job,
   MemoryLayer,
   MemoryProposal,
   MessageContent,
@@ -75,6 +76,28 @@ export function formatUsd(value: number): string {
   return `$${value.toFixed(2)}`;
 }
 
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function artifactKindLabel(kind: string): string {
+  switch (kind) {
+    case "md":
+      return "MD";
+    case "html":
+      return "HTML";
+    case "svg":
+      return "SVG";
+    case "json":
+      return "JSON";
+    default:
+      return "FILE";
+  }
+}
+
 export function shorten(text: string, max = 60): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
@@ -130,6 +153,20 @@ const PLAN_STATUS_TEXT: Record<PlanStatus, string> = {
 
 export function planStatusLabel(status: PlanStatus): string {
   return PLAN_STATUS_TEXT[status];
+}
+
+const JOB_STATUS_TEXT: Record<Job["status"], string> = {
+  awaiting_confirmation: "待确认",
+  running: "进行中",
+  blocked: "受阻",
+  done: "已完成",
+  partial: "部分完成",
+  abandoned: "已放弃",
+  failed: "失败",
+};
+
+export function jobStatusLabel(status: Job["status"]): string {
+  return JOB_STATUS_TEXT[status];
 }
 
 const APPROVAL_STATUS_TEXT: Record<Approval["status"], string> = {
@@ -191,7 +228,9 @@ export function memoryLayerLabel(layer: MemoryLayer): string {
 }
 
 export function memoryScopeLabel(scope: MemoryProposal["scope"]): string {
-  return scope === "bot" ? "这个 Bot" : "这个群";
+  if (scope === "bot") return "这个 Bot";
+  if (scope === "project") return "这个项目";
+  return "这个群";
 }
 
 const TOOL_STATUS_TEXT: Record<ToolCallSummary["status"], string> = {
@@ -320,6 +359,8 @@ export function acceptanceText(acceptance: Acceptance): string {
       return `至少 ${String(acceptance.value ?? 0)} 字`;
     case "text_contains":
       return `包含「${String(acceptance.value ?? "")}」`;
+    case "task_refs":
+      return "核对任务编号与状态";
     case "svg_parses":
       return `SVG 可解析：${acceptance.target}`;
     default:

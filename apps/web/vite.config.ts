@@ -21,6 +21,14 @@ export default defineConfig({
   },
   server: {
     port: 5174,
+    // Dev is two processes (Vite on 5174, server on 8787). The page derives its RPC URL from
+    // its own origin, so without this proxy every dev session dialed ws://localhost:5174/rpc
+    // and sat on "connecting" forever.
+    proxy: {
+      "/rpc": { target: "http://127.0.0.1:8787", ws: true },
+      "/health": { target: "http://127.0.0.1:8787" },
+      "/files": { target: "http://127.0.0.1:8787" },
+    },
   },
   build: {
     outDir: "dist",

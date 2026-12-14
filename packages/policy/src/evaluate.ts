@@ -162,7 +162,7 @@ export function evaluate(request: PolicyRequest, ctx: PolicyContext): PolicyResu
     }
   }
 
-  if (request.kind === "plan_dispatch" && !ctx.planConfirmed) {
+  if (request.kind === "plan_dispatch" && !ctx.planConfirmed && request.planId !== "") {
     add("intrinsic.plan_state", "plan_not_confirmed");
     return end("deny", REASON.denyPlanNotConfirmed);
   }
@@ -288,7 +288,11 @@ export function evaluate(request: PolicyRequest, ctx: PolicyContext): PolicyResu
       return end("ask", REASON.askMemoryWrite);
     }
     case "plan_dispatch": {
-      return end("allow", REASON.allowPlanConfirmed);
+      // An empty plan id means "submit a new plan", not "dispatch work on an existing one".
+      // Submitting only creates data the user still has to confirm, so it never needs a grant.
+      return request.planId === ""
+        ? end("allow", REASON.allowPlanSubmit)
+        : end("allow", REASON.allowPlanConfirmed);
     }
     default: {
       add("unknown_request");

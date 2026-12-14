@@ -59,6 +59,15 @@ export function checkAcceptance(
         }
         break;
       }
+      case "task_refs": {
+        if (!probe.exists(relPath)) {
+          unmet.push(`${a.id}:file_missing:${relPath}`);
+          break;
+        }
+        const problem = checkTaskReferences(probe.read(relPath), a.value);
+        if (problem) unmet.push(`${a.id}:${problem}`);
+        break;
+      }
       case "svg_parses": {
         if (!probe.exists(relPath)) {
           unmet.push(`${a.id}:file_missing:${relPath}`);
@@ -77,6 +86,36 @@ export function checkAcceptance(
   }
 
   return { ok: unmet.length === 0, unmet };
+}
+
+// An empty snapshot is different from a missing contract. Keep each check to
+// one feedback entry so the existing eight-entry limit survives a busy week.
+function checkTaskReferences(text: string, value: Acceptance["value"]): string | null {
+  if (typeof value !== "string") return "缺少任务快照";
+  const allowed = new Map<string, string>();
+  const required: string[] = [];
+  for (const line of value ? value.split("\n") : []) {
+    const match = /^(必引|可选)(【(job_[a-f0-9]{16,32})｜[^【】｜\s]+】)$/u.exec(line);
+    if (!match) return "任务快照格式错误";
+    const [, rule, marker, id] = match;
+    allowed.set(id!, marker!);
+    if (rule === "必引") required.push(marker!);
+  }
+  const mentioned = new Set<string>();
+  const errors = new Set<string>();
+  for (const match of text.matchAll(/job_[a-z0-9_-]+/gi)) {
+    const id = match[0];
+    const marker = allowed.get(id);
+    if (!marker) errors.add("删除快照外编号 " + id.slice(0, 40));
+    else {
+      mentioned.add(marker);
+      if (!text.startsWith(marker, match.index! - 1)) errors.add("请改为 " + marker);
+    }
+  }
+  for (const marker of required) if (!mentioned.has(marker)) errors.add("请补充 " + marker);
+  if (!allowed.size && !text.includes("资料不足")) errors.add("没有项目记录，请写明「资料不足」");
+  if (allowed.size && !required.length && !mentioned.size) errors.add("请原样引用至少一条任务标记");
+  return errors.size ? [...errors].slice(0, 12).join("；") : null;
 }
 
 /** Counts CJK characters one-for-one and whitespace-run latin words. Good enough to gate a draft. */

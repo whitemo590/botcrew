@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { IdSchema, SlugSchema } from "./ids.ts";
+import { BotRole, GrantCategory } from "./domain.ts";
 
 /**
  * A plan is a data structure, not a conversation. Everything the engine needs to dispatch,
  * verify, budget and retry lives in here, so the model cannot talk its way around it.
  */
 
-export const AcceptanceCheck = z.enum(["file_exists", "min_words", "text_contains", "svg_parses"]);
+export const AcceptanceCheck = z.enum(["file_exists", "min_words", "text_contains", "svg_parses", "task_refs"]);
 export type AcceptanceCheck = z.infer<typeof AcceptanceCheck>;
 
 export const AcceptanceSchema = z.strictObject({
@@ -30,7 +31,7 @@ export type Deliverable = z.infer<typeof DeliverableSchema>;
 
 export const StepOwnerSchema = z.union([
   z.strictObject({ botId: IdSchema }),
-  z.strictObject({ role: z.string().min(1) }),
+  z.strictObject({ role: BotRole }),
 ]);
 export type StepOwner = z.infer<typeof StepOwnerSchema>;
 
@@ -65,6 +66,11 @@ export type StepState = z.infer<typeof StepState>;
 export const PlanStepViewSchema = PlanStepSpecSchema.extend({
   state: StepState,
   attempt: z.number().int().min(0),
+  /**
+   * Manual retries after a block. Part of the dispatch key so a human retry creates a new run
+   * instead of colliding with the crashed/failed one (`plan:step:attempt` used to).
+   */
+  retrySeq: z.number().int().min(0).default(0),
   runId: IdSchema.nullable(),
   /** Filled when acceptance fails; sent back to the owner on the next attempt. */
   unmet: z.array(z.string()).max(8),
@@ -90,6 +96,8 @@ export const PlanSchema = z.strictObject({
   spentUsd: z.number().nonnegative(),
   requiresConfirmation: z.boolean(),
   confirmedByUser: z.boolean(),
+  /** Categories the user pre-approved for this whole plan (never a dangerous command bypass). */
+  autoApproveScopes: z.array(GrantCategory).max(5).default([]),
   status: PlanStatus,
   steps: z.array(PlanStepViewSchema),
   createdAt: z.number().int(),

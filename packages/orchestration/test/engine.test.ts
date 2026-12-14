@@ -265,13 +265,132 @@ test("recovery never dispatches a plan the user has not confirmed", async () => 
   assert.equal(calls[0]?.stepId, "a");
 });
 
-test("recovery re-dispatches the same attempt instead of creating a second run", async () => {
+test("an aborted step is blocked, never retried automatically", async () => {
+  const store = createFakeStore();
+  const calls: StepFact[] = [];
+  const pending = new Map<string, Deferred<StepOutcome>>();
+
+  const engine = createEngine({
+    store,
+    verifier: { verify: async () => ({ ok: true, unmet: [] }) },
+    dispatch: async (fact) => {
+      calls.push(fact);
+      const d = deferred<StepOutcome>();
+      pending.set(`${fact.stepId}#${fact.attempt}`, d);
+      return { runId: `run_${fact.stepId}_${fact.attempt}`, done: d.promise };
+    },
+    now: () => 1,
+  });
+
+  const plan = makePlan(store, [step("a")]);
+  await engine.start(plan.id);
+  pending.get("a#0")!.resolve({ ok: false, text: "", stop: "aborted" });
+  await flush();
+
+  assert.equal(calls.length, 1, "aborting must not spend a retry");
+  const final = store.loadPlan(plan.id);
+  assert.equal(final?.status, "blocked");
+  assert.deepEqual(final?.steps[0]?.unmet, ["run_aborted"]);
+});
+
+test("human takeover verifies the deliverable before marking a step done", async () => {
+  const store = createFakeStore();
+  const pending = new Map<string, Deferred<StepOutcome>>();
+  let accept = false;
+
+  const engine = createEngine({
+    store,
+    verifier: { verify: async () => ({ ok: accept, unmet: accept ? [] : ["file_missing"] }) },
+    dispatch: async (fact) => {
+      const d = deferred<StepOutcome>();
+      pending.set(fact.stepId, d);
+      return { runId: `run_${fact.stepId}`, done: d.promise };
+    },
+    now: () => 1,
+  });
+
+  const plan = makePlan(store, [{ ...step("a"), maxFixRounds: 0 }]);
+  await engine.start(plan.id);
+  pending.get("a")!.resolve({ ok: true, text: "wrote", stop: "done" });
+  await flush();
+  assert.equal(store.loadPlan(plan.id)?.steps[0]?.state, "blocked");
+
+  const stillBlocked = await engine.takeOver(plan.id, "a", "human_will_do");
+  assert.equal(stillBlocked.status, "blocked", "a missing deliverable is not 'done'");
+  assert.equal(stillBlocked.steps[0]?.state, "blocked");
+
+  accept = true;
+  const done = await engine.takeOver(plan.id, "a", "human_will_do");
+  assert.equal(done.status, "done");
+  assert.equal(done.steps[0]?.state, "done");
+});
+
+test("a sibling block does not drop another running step's outcome", async () => {
+  const store = createFakeStore();
+  const pending = new Map<string, Deferred<StepOutcome>>();
+
+  const engine = createEngine({
+    store,
+    verifier: {
+      verify: async (step) =>
+        step.id === "a" ? { ok: false, unmet: ["a_missing"] } : { ok: true, unmet: [] },
+    },
+    dispatch: async (fact) => {
+      const d = deferred<StepOutcome>();
+      pending.set(fact.stepId, d);
+      return { runId: `run_${fact.stepId}`, done: d.promise };
+    },
+    now: () => 1,
+    maxParallel: 2,
+  });
+
+  const plan = makePlan(store, [
+    { ...step("a"), maxFixRounds: 0 },
+    { ...step("b"), maxFixRounds: 0 },
+  ]);
+  await engine.start(plan.id);
+  assert.equal(pending.size, 2, "both independent steps are dispatched");
+
+  pending.get("a")!.resolve({ ok: true, text: "wrote", stop: "done" });
+  await flush();
+  assert.equal(store.loadPlan(plan.id)?.status, "blocked");
+
+  pending.get("b")!.resolve({ ok: true, text: "wrote", stop: "done" });
+  await flush();
+  const final = store.loadPlan(plan.id);
+  assert.equal(final?.steps.find((s) => s.id === "a")?.state, "blocked");
+  assert.equal(final?.steps.find((s) => s.id === "b")?.state, "done");
+});
+
+test("a late outcome cannot revive an abandoned plan", async () => {
+  const store = createFakeStore();
+  const pending = deferred<StepOutcome>();
+  const engine = createEngine({
+    store,
+    verifier: { verify: async () => ({ ok: true, unmet: [] }) },
+    dispatch: async (fact) => ({ runId: `run_${fact.stepId}`, done: pending.promise }),
+    now: () => 1,
+  });
+
+  const plan = makePlan(store, [step("a")]);
+  await engine.start(plan.id);
+  await engine.takeOver(plan.id, "a", "abandon");
+
+  pending.resolve({ ok: true, text: "too late", stop: "done" });
+  await flush();
+
+  const final = store.loadPlan(plan.id);
+  assert.equal(final?.status, "abandoned", "the user's decision wins over the stale run");
+  assert.equal(final?.steps[0]?.state, "skipped");
+});
+
+test("recovery marks a running step interrupted instead of faking completion", async () => {
   const store = createFakeStore();
   const seen: string[] = [];
   const longRunning = deferred<StepOutcome>();
 
   const dispatch: DispatchFn = async (fact) => {
-    const key = `${fact.planId}:${fact.stepId}:${fact.attempt}`;
+    const key = `${fact.planId}:${fact.stepId}:${fact.attempt}:${fact.retrySeq}`;
     seen.push(key);
     // Mirrors the real dispatcher: the same key returns the same run id.
     return { runId: key, done: longRunning.promise };
@@ -301,7 +420,15 @@ test("recovery re-dispatches the same attempt instead of creating a second run",
   await engineB.recover();
   await flush();
 
-  assert.equal(seen.length, 2, "recovery re-dispatched once");
-  assert.equal(seen[0], seen[1], "and it asked for the very same attempt, so the key is stable");
-  assert.equal(store.loadPlan(plan.id)?.steps[0]?.attempt, 0, "a crash never burns a retry");
+  assert.equal(seen.length, 1, "recovery must not re-run a step whose side effects are unknown");
+  const recovered = store.loadPlan(plan.id);
+  assert.equal(recovered?.status, "blocked");
+  assert.equal(recovered?.steps[0]?.state, "blocked");
+  assert.deepEqual(recovered?.steps[0]?.unmet, ["run_interrupted"]);
+
+  // A human retry is the only way forward, and it must create a distinct dispatch.
+  await engineB.retryStep(plan.id, "a");
+  assert.equal(seen.length, 2, "manual retry dispatches exactly once");
+  assert.match(seen[1] ?? "", /:1$/, "the retry generation is part of the key");
+  assert.equal(store.loadPlan(plan.id)?.steps[0]?.retrySeq, 1);
 });

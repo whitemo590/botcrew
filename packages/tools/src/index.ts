@@ -5,7 +5,8 @@ import { applyPatchTool } from "./patch.ts";
 import { runCommandTool } from "./command.ts";
 import { webFetchTool } from "./web.ts";
 import { generateIllustrationTool } from "./svg.ts";
-import { assignTaskTool, memoryAddTool, skillReadTool } from "./extra.ts";
+import { memoryAddTool, skillListTool, skillReadTool } from "./extra.ts";
+import { groupPlanTool } from "./plan.ts";
 import { mcpCallTool } from "./mcp.ts";
 
 /**
@@ -25,7 +26,8 @@ export function createToolDefinitions(): ToolSpec[] {
     generateIllustrationTool,
     memoryAddTool,
     skillReadTool,
-    assignTaskTool,
+    skillListTool,
+    groupPlanTool,
     mcpCallTool,
   ];
 }

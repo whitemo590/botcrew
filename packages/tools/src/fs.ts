@@ -8,7 +8,6 @@ import { failure, parseArgs, success } from "./types.ts";
 export const SKIPPED_DIRS: ReadonlySet<string> = new Set([
   ".git",
   "node_modules",
-  "out",
   "dist",
 ]);
 

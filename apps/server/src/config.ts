@@ -37,6 +37,7 @@ export interface RuntimeKnobs {
   levels: PermissionLevels;
   budgetUsd: number;
   confirmCostUsd: number;
+  dailyBudgetUsd: number;
 }
 
 export function resolvePaths(): Paths {

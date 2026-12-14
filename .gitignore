@@ -5,3 +5,9 @@ out/
 .cache/
 .env
 *.log
+.env.*
+!.env.example
+*.tgz
+/workspace/*
+!/workspace/README.md
+/验收结果/

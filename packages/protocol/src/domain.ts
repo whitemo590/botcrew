@@ -22,6 +22,8 @@ export const BotSchema = z.strictObject({
   /** Persona text. Program-authored only — never built from user input at runtime. */
   norms: z.string().max(2000),
   createdAt: TimestampSchema,
+  /** Archived bots stay in history and plans but are not offered to new work. */
+  archived: z.boolean().default(false),
 });
 export type Bot = z.infer<typeof BotSchema>;
 
@@ -39,9 +41,20 @@ export type Conversation = z.infer<typeof ConversationSchema>;
 
 /* ----------------------------------------------------------------- grants */
 
+export const GrantCategory = z.enum([
+  "file_read",
+  "file_write",
+  "command",
+  "web_fetch",
+  "mcp_tool",
+  "memory_write",
+]);
+export type GrantCategory = z.infer<typeof GrantCategory>;
+
 /**
- * A grant is a structured scope, never "remember that dialog".
- * Five kinds cover the whole demo; PiBot has thirteen and the shape is the same.
+ * A grant is a structured scope, never "remember that dialog". The `category` scope is the
+ * plan-level opt-in: the user approved a whole action kind for this plan, and dangerous
+ * commands are still denied earlier in the policy pipeline.
  */
 export const GrantScopeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("folder"), path: z.string().min(1) }),
@@ -57,18 +70,9 @@ export const GrantScopeSchema = z.discriminatedUnion("kind", [
     serverId: IdSchema,
     write: z.boolean(),
   }),
+  z.strictObject({ kind: z.literal("category"), category: GrantCategory }),
 ]);
 export type GrantScope = z.infer<typeof GrantScopeSchema>;
-
-export const GrantCategory = z.enum([
-  "file_read",
-  "file_write",
-  "command",
-  "web_fetch",
-  "mcp_tool",
-  "memory_write",
-]);
-export type GrantCategory = z.infer<typeof GrantCategory>;
 
 /** conversationId === null means "for this bot", otherwise "for this conversation". */
 export const GrantSchema = z.strictObject({
@@ -102,6 +106,9 @@ export const ApprovalSchema = z.strictObject({
   category: GrantCategory,
   /** What the card says in one sentence, generated from the reason code (not from the model). */
   question: z.string().min(1).max(300),
+  /** The tool and a redacted argument summary, so the user can see what will happen. */
+  tool: z.string().max(60).optional(),
+  argsSummary: z.string().max(300).optional(),
   reasonCode: z.string().min(1),
   steps: z.array(PolicyStepSchema).max(12),
   /** Binds the approval to the facts the user saw; if facts change, the ticket dies. */
@@ -191,9 +198,12 @@ export type Message = z.infer<typeof MessageSchema>;
 export const MemoryLayer = z.enum(["resident", "reference"]);
 export type MemoryLayer = z.infer<typeof MemoryLayer>;
 
+export const MemoryScope = z.enum(["bot", "group", "project"]);
+export type MemoryScope = z.infer<typeof MemoryScope>;
+
 export const MemoryItemSchema = z.strictObject({
   id: IdSchema,
-  scope: z.enum(["bot", "group"]),
+  scope: MemoryScope,
   ownerId: IdSchema,
   layer: MemoryLayer,
   text: z.string().min(1).max(600),
@@ -201,13 +211,16 @@ export const MemoryItemSchema = z.strictObject({
   /** Nothing reaches a prompt before the user confirmed it. */
   confirmed: z.boolean(),
   createdAt: TimestampSchema,
+  updatedAt: TimestampSchema,
+  /** null means "no expiry"; a timestamp hides the item from prompts after it. */
+  expiresAt: TimestampSchema.nullable(),
   lastUsedAt: TimestampSchema.nullable(),
 });
 export type MemoryItem = z.infer<typeof MemoryItemSchema>;
 
 export const MemoryProposalSchema = z.strictObject({
   id: IdSchema,
-  scope: z.enum(["bot", "group"]),
+  scope: MemoryScope,
   ownerId: IdSchema,
   text: z.string().min(1).max(600),
   layer: MemoryLayer,
@@ -229,3 +242,10 @@ export const McpServerSchema = z.strictObject({
   readOnlyTools: z.array(z.string()),
 });
 export type McpServer = z.infer<typeof McpServerSchema>;
+
+/** Discovery result; the input schema can be large, so it is not sent to the UI. */
+export const McpToolInfoSchema = z.strictObject({
+  name: z.string().min(1).max(120),
+  description: z.string().max(500).optional(),
+});
+export type McpToolInfo = z.infer<typeof McpToolInfoSchema>;

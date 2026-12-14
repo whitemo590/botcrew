@@ -30,6 +30,8 @@ export const RuntimeSettingsSchema = z.strictObject({
   permissionProfile: PermissionProfileSchema,
   budgetUsd: z.number().positive().max(100),
   confirmCostUsd: z.number().min(0).max(100),
+  /** 0 means no daily cap. */
+  dailyBudgetUsd: z.number().min(0).max(1000),
 });
 export type RuntimeSettings = z.infer<typeof RuntimeSettingsSchema>;
 
@@ -56,6 +58,7 @@ export const SettingsPatchSchema = z.strictObject({
   permissionProfile: PermissionProfileSchema.optional(),
   budgetUsd: z.number().positive().max(100).optional(),
   confirmCostUsd: z.number().min(0).max(100).optional(),
+  dailyBudgetUsd: z.number().min(0).max(1000).optional(),
 });
 export type SettingsPatch = z.infer<typeof SettingsPatchSchema>;
 

@@ -26,6 +26,9 @@ export interface EngineDeps {
   verifier: Verifier;
   dispatch: DispatchFn;
   now: () => number;
+  /** Keep provider pressure bounded; ready steps beyond this stay pending for the next tick. */
+  maxParallel?: number;
+  onOutcomeSaved?: (plan: Plan) => void;
   onBlocked?: (planId: string, stepId: string, reason: string) => void;
 }
 
@@ -44,7 +47,9 @@ export interface Engine {
   }): Plan;
   confirm(planId: string, patch?: PlanPatch): Plan;
   start(planId: string): Promise<Plan>;
-  takeOver(planId: string, stepId: string, action: TakeOverAction): Plan;
+  takeOver(planId: string, stepId: string, action: TakeOverAction): Promise<Plan>;
+  /** A human decided to try a blocked/failed step again. New run, fresh retry budget. */
+  retryStep(planId: string, stepId: string): Promise<Plan>;
   /** Drains unhandled events. Safe to call from anywhere, any number of times. */
   pump(): Promise<void>;
   /** After a run finishes: verify, retry or block, then schedule what became ready. */
@@ -54,6 +59,7 @@ export interface Engine {
 
 export function createEngine(deps: EngineDeps): Engine {
   const { store, verifier, dispatch, now } = deps;
+  const maxParallel = Math.max(1, deps.maxParallel ?? 2);
 
   function requirePlan(planId: string): Plan {
     const plan = store.loadPlan(planId);
@@ -74,6 +80,7 @@ export function createEngine(deps: EngineDeps): Engine {
       ...s,
       state: "pending",
       attempt: 0,
+      retrySeq: 0,
       runId: null,
       unmet: [],
     }));
@@ -87,6 +94,7 @@ export function createEngine(deps: EngineDeps): Engine {
       spentUsd: 0,
       requiresConfirmation: decision.required,
       confirmedByUser: !decision.required,
+      autoApproveScopes: [],
       status: "pending",
       steps,
       createdAt: now(),
@@ -161,6 +169,8 @@ export function createEngine(deps: EngineDeps): Engine {
       if (!plan.confirmedByUser) return;
 
       const byId = new Map(plan.steps.map((s) => [s.id, s]));
+      const running = plan.steps.filter((s) => s.state === "running").length;
+      let slots = Math.max(0, maxParallel - running);
       let changed = false;
 
       const nextSteps = plan.steps.map((step) => {
@@ -168,11 +178,13 @@ export function createEngine(deps: EngineDeps): Engine {
         const depsDone = step.dependsOn.every((d) => byId.get(d)?.state === "done");
         const inputsDone = step.inputs.every((i) => byId.get(i.stepId)?.state === "done");
         if (!depsDone || !inputsDone) return step;
+        if (slots <= 0) return step;
+        slots -= 1;
 
         changed = true;
-        // Attempt is only bumped when a retry is *decided* (see onOutcome). A crash must not
-        // burn a retry: recovery re-dispatches the same attempt, and the dispatcher's
-        // (planId, stepId, attempt) key makes that idempotent.
+        // Attempt is only bumped when a retry is *decided* (see onOutcome). A crash marks the
+        // step interrupted instead of re-running it; a manual retry bumps retrySeq, which is
+        // part of the dispatch key.
         tx.append({
           planId,
           cycleId: plan.cycleId,
@@ -183,6 +195,7 @@ export function createEngine(deps: EngineDeps): Engine {
             botId: "botId" in step.owner ? step.owner.botId : "",
             task: step.task,
             attempt: step.attempt,
+            retrySeq: step.retrySeq ?? 0,
             unmet: step.unmet,
           },
         });
@@ -193,9 +206,15 @@ export function createEngine(deps: EngineDeps): Engine {
     });
   }
 
+  let pumping = false;
   async function pump(): Promise<void> {
-    const events = store.pendingEvents(20);
-    for (const event of events) {
+    // One consumer only. Two concurrent pumps used to read the same pending batch and each
+    // dispatch, which produced duplicate outcomes and duplicate verification.
+    if (pumping) return;
+    pumping = true;
+    try {
+      const events = store.pendingEvents(20);
+      for (const event of events) {
       if (event.kind !== "step.started") {
         store.transaction((tx) => {
           tx.markHandled(event.seq, null);
@@ -227,6 +246,7 @@ export function createEngine(deps: EngineDeps): Engine {
         botId: "botId" in step.owner ? step.owner.botId : "",
         task: step.task,
         attempt: Number(event.fact["attempt"] ?? step.attempt),
+        retrySeq: Number(event.fact["retrySeq"] ?? step.retrySeq ?? 0),
         unmet: step.unmet,
       });
 
@@ -242,6 +262,9 @@ export function createEngine(deps: EngineDeps): Engine {
       void done
         .then((outcome) => engine.onOutcome(plan.id, stepId, outcome))
         .then(() => pump());
+      }
+    } finally {
+      pumping = false;
     }
   }
 
@@ -249,10 +272,17 @@ export function createEngine(deps: EngineDeps): Engine {
     const plan = requirePlan(planId);
     const step = plan.steps.find((s) => s.id === stepId);
     if (step === undefined) return;
+    // A late outcome must not revive a step the user skipped/abandoned, or a plan already
+    // finished. But a plan can be `blocked` because a *sibling* failed while this step is still
+    // running; that outcome is legitimate and must be recorded, not dropped.
+    if (step.state !== "running") return;
+    if (plan.status === "abandoned" || plan.status === "done" || plan.status === "partial") {
+      return;
+    }
 
     const verdict = outcome.ok
       ? await verifier.verify(step)
-      : { ok: false, unmet: [`run_${outcome.stop}`] };
+      : { ok: false, unmet: [`run_${outcome.reason ?? outcome.stop}`] };
 
     const held: { blocked: string | null } = { blocked: null };
 
@@ -271,7 +301,13 @@ export function createEngine(deps: EngineDeps): Engine {
       }
 
       // `attempt` is the number of the attempt that just ran, counting from 0.
-      if (current.attempt < current.maxFixRounds) {
+      // A user abort, an unconfigured model or an exhausted budget is not a bad answer to
+      // retry — burning another attempt would spend money on a decision the user already made.
+      const nonRetryable =
+        outcome.stop === "aborted" ||
+        outcome.stop === "model_unavailable" ||
+        outcome.stop === "budget";
+      if (!nonRetryable && current.attempt < current.maxFixRounds) {
         const steps = fresh.steps.map((s) =>
           s.id === stepId
             ? {
@@ -306,70 +342,186 @@ export function createEngine(deps: EngineDeps): Engine {
       });
     });
 
+    deps.onOutcomeSaved?.(requirePlan(planId));
     if (held.blocked !== null) deps.onBlocked?.(planId, stepId, held.blocked);
 
     await schedule(planId);
     await pump();
   }
 
-  function takeOver(planId: string, stepId: string, action: TakeOverAction): Plan {
-    const next = store.transaction((tx) => {
-      const plan = requirePlan(planId);
+  async function takeOver(
+    planId: string,
+    stepId: string,
+    action: TakeOverAction,
+  ): Promise<Plan> {
+    const plan = requirePlan(planId);
+    const step = plan.steps.find((candidate) => candidate.id === stepId);
+    if (step === undefined) throw new Error(`step.not_found:${stepId}`);
 
-      if (action === "abandon") {
-        const steps = plan.steps.map((s) =>
+    if (action === "abandon") {
+      return store.transaction((tx) => {
+        const fresh = requirePlan(planId);
+        const steps = fresh.steps.map((s) =>
           s.state === "done" ? s : { ...s, state: "skipped" as const },
         );
-        const abandoned: Plan = { ...plan, steps, status: "abandoned" };
+        const abandoned: Plan = { ...fresh, steps, status: "abandoned" };
         tx.savePlan(abandoned);
         tx.append({
           planId,
-          cycleId: plan.cycleId,
+          cycleId: fresh.cycleId,
           kind: "plan.finished",
           fact: { abandoned: true },
         });
         return abandoned;
-      }
+      });
+    }
 
-      const steps = plan.steps.map((s) =>
+    if (action === "skip") {
+      store.transaction((tx) => {
+        const fresh = requirePlan(planId);
+        const steps = fresh.steps.map((s) =>
+          s.id === stepId ? { ...s, state: "skipped" as const, unmet: [] } : s,
+        );
+        const updated = finalize({ ...fresh, steps });
+        tx.savePlan(updated);
+        tx.append({
+          planId,
+          cycleId: fresh.cycleId,
+          kind: "step.finished",
+          fact: { stepId, takenOver: action },
+        });
+      });
+      await schedule(planId);
+      await pump();
+      return requirePlan(planId);
+    }
+
+    // "I'll do it" is only true if the deliverable is actually there. Marking a step done
+    // without verification is how a plan ends up green with an empty file.
+    const verdict = await verifier.verify(step);
+    if (!verdict.ok) {
+      const updated = store.transaction((tx) => {
+        const fresh = requirePlan(planId);
+        const steps = fresh.steps.map((s) =>
+          s.id === stepId ? { ...s, state: "blocked" as const, unmet: verdict.unmet } : s,
+        );
+        const next = finalize({ ...fresh, steps });
+        tx.savePlan(next);
+        tx.append({
+          planId,
+          cycleId: fresh.cycleId,
+          kind: "step.blocked",
+          fact: { stepId, unmet: verdict.unmet, takenOver: "human_will_do" },
+        });
+        return next;
+      });
+      deps.onBlocked?.(planId, stepId, verdict.unmet[0] ?? "human_acceptance_failed");
+      return updated;
+    }
+
+    store.transaction((tx) => {
+      const fresh = requirePlan(planId);
+      const steps = fresh.steps.map((s) =>
+        s.id === stepId ? { ...s, state: "done" as const, unmet: [] } : s,
+      );
+      const updated = finalize({ ...fresh, steps });
+      tx.savePlan(updated);
+      tx.append({
+        planId,
+        cycleId: fresh.cycleId,
+        kind: "step.finished",
+        fact: { stepId, takenOver: "human_will_do" },
+      });
+    });
+    await schedule(planId);
+    await pump();
+    return requirePlan(planId);
+  }
+
+  async function retryStep(planId: string, stepId: string): Promise<Plan> {
+    const plan = requirePlan(planId);
+    const step = plan.steps.find((candidate) => candidate.id === stepId);
+    if (step === undefined) throw new Error(`step.not_found:${stepId}`);
+    if (step.state !== "blocked" && step.state !== "failed") {
+      throw new Error(`step.not_retryable:${step.state}`);
+    }
+
+    const nextSeq = (step.retrySeq ?? 0) + 1;
+    store.transaction((tx) => {
+      const fresh = requirePlan(planId);
+      const steps = fresh.steps.map((s) =>
         s.id === stepId
           ? {
               ...s,
-              state: (action === "skip" ? "skipped" : "done") as PlanStepView["state"],
+              state: "pending" as const,
+              attempt: 0,
+              retrySeq: nextSeq,
+              runId: null,
               unmet: [],
             }
           : s,
       );
-      const updated = finalize({ ...plan, steps });
-      tx.savePlan(updated);
+      tx.savePlan({ ...fresh, steps, status: "started" });
       tx.append({
         planId,
-        cycleId: plan.cycleId,
-        kind: "step.finished",
-        fact: { stepId, takenOver: action },
+        cycleId: fresh.cycleId,
+        kind: "step.recovered",
+        fact: { stepId, manual: true, retrySeq: nextSeq },
       });
-      return updated;
     });
 
-    void schedule(planId).then(() => pump());
-    return next;
+    await schedule(planId);
+    await pump();
+    return requirePlan(planId);
   }
 
-  /** Startup recovery: nothing can still be running, so running/ready steps go back to pending. */
+  /**
+   * Startup recovery. A step that was `running` when the process died may have written half a
+   * file, so it is marked blocked (the user decides whether to retry) instead of being called a
+   * success. Steps that never started are safe to dispatch.
+   */
   async function recover(): Promise<void> {
+    const interrupted: { planId: string; stepId: string }[] = [];
+
     for (const plan of store.activePlans(50)) {
-      store.transaction((tx) => {
+      if (plan.status !== "started") continue;
+      const changed = store.transaction((tx) => {
         const fresh = requirePlan(plan.id);
-        const steps = fresh.steps.map((s) =>
-          s.state === "running" || s.state === "ready"
-            ? { ...s, state: "pending" as const, runId: null }
-            : s,
-        );
-        tx.savePlan({ ...fresh, steps });
+        let touched = false;
+        const steps = fresh.steps.map((s) => {
+          if (s.state !== "running" && s.state !== "ready") return s;
+          touched = true;
+          return { ...s, state: "blocked" as const, unmet: ["run_interrupted"] };
+        });
+        if (!touched) return false;
+        const updated = finalize({ ...fresh, steps });
+        tx.savePlan(updated);
+        for (const step of steps) {
+          if (step.state === "blocked" && step.unmet.includes("run_interrupted")) {
+            tx.append({
+              planId: plan.id,
+              cycleId: fresh.cycleId,
+              kind: "step.blocked",
+              fact: { stepId: step.id, unmet: ["run_interrupted"] },
+            });
+          }
+        }
+        return true;
       });
-      await schedule(plan.id);
+
+      if (changed) {
+        const fresh = requirePlan(plan.id);
+        for (const step of fresh.steps) {
+          if (step.unmet.includes("run_interrupted")) {
+            interrupted.push({ planId: plan.id, stepId: step.id });
+          }
+        }
+      } else {
+        await schedule(plan.id);
+      }
     }
     await pump();
+    for (const item of interrupted) deps.onBlocked?.(item.planId, item.stepId, "run_interrupted");
   }
 
   const engine: Engine = {
@@ -377,6 +529,7 @@ export function createEngine(deps: EngineDeps): Engine {
     confirm,
     start,
     takeOver,
+    retryStep,
     pump,
     onOutcome,
     recover,
